@@ -21,6 +21,14 @@ git clone https://github.com/gnpashi/agent-manager.git && cd agent-manager
 
 To edit `.env` by hand instead, start from `.env.example`.
 
+### Updating
+
+```bash
+~/agent-manager/update.sh
+```
+
+`update.sh` pulls the latest code, rebuilds, restarts the app and waits until it is healthy. It detects Tailscale or public mode on its own. Running agents and their data are not affected.
+
 ### Tailscale-only access
 
 Choose option 1 in `setup.sh`. The app is published on `127.0.0.1:8000` only, Caddy is not started, and `tailscale serve` provides HTTPS at `https://<server>.<tailnet>.ts.net`. No ports are opened to the internet. This needs **MagicDNS** and **HTTPS Certificates** enabled in the Tailscale admin console (DNS page).
