@@ -13,21 +13,13 @@ See [PLAN.md](PLAN.md) for the design.
 Requirements: a Linux server with Docker and Compose, plus a DNS name pointing at it.
 
 ```bash
-git clone <this repo> agent-manager && cd agent-manager
-cp .env.example .env
-
-# 1. Generate secrets and put them in .env
-python3 -c "import secrets; print(secrets.token_urlsafe(48))"                                  # SESSION_SECRET
-python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"     # SECRETS_KEY (pip install cryptography)
-
-# 2. Build, then generate the admin password hash
-docker compose -f deploy/docker-compose.yml --env-file .env build
-docker compose -f deploy/docker-compose.yml --env-file .env run --rm --no-deps app python -m app.hash_password
-#    paste the result into .env as ADMIN_PASSWORD_HASH='...'   (keep the single quotes)
-
-# 3. Set SITE_ADDRESS in .env, then start
-docker compose -f deploy/docker-compose.yml --env-file .env up -d
+git clone https://github.com/gnpashi/agent-manager.git && cd agent-manager
+./setup.sh
 ```
+
+`setup.sh` asks for the site address and an admin password. It then generates `.env` (password hash, session secret, encryption key), builds the image and starts the stack. The default address is a free `<ip>.sslip.io` hostname, so no domain is required. Ports 80 and 443 must be open.
+
+To edit `.env` by hand instead, start from `.env.example`.
 
 Open `https://<SITE_ADDRESS>` and sign in.
 
