@@ -2,6 +2,7 @@
 image (build it with tests/fake_picoclaw/build.sh). Skipped if unavailable."""
 
 import json
+import os
 import tarfile
 import io
 
@@ -25,7 +26,10 @@ def _docker_ready():
         return False
 
 
-pytestmark = pytest.mark.skipif(not _docker_ready(), reason="Docker or fake PicoClaw image not available")
+_ready = _docker_ready()
+if not _ready and os.environ.get("REQUIRE_DOCKER_TESTS") == "1":
+    raise RuntimeError("REQUIRE_DOCKER_TESTS=1 but Docker or the fake PicoClaw image is not available")
+pytestmark = pytest.mark.skipif(not _ready, reason="Docker or fake PicoClaw image not available")
 
 
 def test_real_docker_lifecycle(token):

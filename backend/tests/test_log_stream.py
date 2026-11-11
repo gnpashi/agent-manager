@@ -1,3 +1,4 @@
+import os
 import socket
 import threading
 import time
@@ -115,7 +116,12 @@ class IdleKillingProxy:
         self.srv.close()
 
 
-@pytest.mark.skipif(not _docker_ok(), reason="Docker or fake PicoClaw image not available")
+_ok = _docker_ok()
+if not _ok and os.environ.get("REQUIRE_DOCKER_TESTS") == "1":
+    raise RuntimeError("REQUIRE_DOCKER_TESTS=1 but Docker or the fake PicoClaw image is not available")
+
+
+@pytest.mark.skipif(not _ok, reason="Docker or fake PicoClaw image not available")
 def test_follower_survives_proxy_idle_timeout():
     local = docker.from_env()
     ctr = local.containers.run(

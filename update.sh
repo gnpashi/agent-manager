@@ -55,8 +55,19 @@ main() {
     echo "==> Mode: Tailscale"
   fi
 
-  echo "==> Building and restarting"
-  "${compose[@]}" up -d --build "${services[@]}"
+  # Use the image GitHub Actions built for this exact commit when it exists;
+  # otherwise (CI still running, private package, no network) build locally.
+  local image_repo
+  image_repo=$(grep -E '^APP_IMAGE=' .env | cut -d= -f2- | tr -d "'\"" || true)
+  image_repo=${image_repo:-ghcr.io/gnpashi/agent-manager}
+  export APP_TAG="sha-$(git rev-parse HEAD)"
+  if docker pull -q "${image_repo}:${APP_TAG}" >/dev/null 2>&1; then
+    echo "==> Using prebuilt image ${image_repo}:${APP_TAG}"
+    "${compose[@]}" up -d --no-build "${services[@]}"
+  else
+    echo "==> Prebuilt image not available; building locally (takes a few minutes)"
+    "${compose[@]}" up -d --build "${services[@]}"
+  fi
 
   echo "==> Waiting for the app"
   local base_path healthy=""

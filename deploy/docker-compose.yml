@@ -15,6 +15,9 @@ services:
     depends_on: [app]
 
   app:
+    # Prebuilt by GitHub Actions (see .github/workflows/ci.yml); update.sh pulls the
+    # image for the current commit and falls back to building locally.
+    image: ${APP_IMAGE:-ghcr.io/gnpashi/agent-manager}:${APP_TAG:-latest}
     build: ..
     restart: unless-stopped
     env_file: ../.env
