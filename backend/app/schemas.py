@@ -36,6 +36,38 @@ class AgentUpdate(BaseModel):
     exec_enabled: bool | None = None
 
 
+class BatchItem(BaseModel):
+    line: int | None = None
+    name: str = ""
+    telegram_token: str
+
+
+class BatchIn(BaseModel):
+    dry_run: bool = False
+    template_agent_id: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    api_key: str = ""
+    api_base: str | None = None
+    allow_from: list[str] | None = None
+    exec_enabled: bool | None = None
+    mem_limit: str | None = Field(default=None, pattern=r"^\d+[mg]$")
+    cpus: float | None = Field(default=None, gt=0, le=4)
+    description: str = ""
+    name_prefix: str = Field(default="agent", pattern=r"^[a-z][a-z0-9-]{0,20}$")
+    copy_persona: bool = False
+    copy_memory: bool = False
+    items: list[BatchItem] = Field(max_length=50)
+
+
+class DuplicateIn(BaseModel):
+    name: str
+    telegram_token: str
+    api_key: str = ""
+    copy_persona: bool = True
+    copy_memory: bool = False
+
+
 class UpgradeIn(BaseModel):
     image: str | None = None
 

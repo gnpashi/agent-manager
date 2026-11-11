@@ -15,6 +15,7 @@ export default function AgentPage() {
   const [deleting, setDeleting] = useState(false);
   const [versions, setVersions] = useState<Versions | null>(null);
   const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
+  const [duplicating, setDuplicating] = useState(false);
 
   useEffect(() => {
     api.versions().then(setVersions).catch(() => {});
@@ -88,6 +89,9 @@ export default function AgentPage() {
             )}
             <button className="btn" disabled={busy || transitional} onClick={() => power("restart")}>
               Restart
+            </button>
+            <button className="btn" disabled={busy || agent.status === "creating"} onClick={() => setDuplicating(true)}>
+              Duplicate…
             </button>
             <button className="btn" disabled={busy || transitional} onClick={() => setUpgradeTo(candidate ?? agent.image)}>
               Upgrade…
@@ -170,6 +174,16 @@ export default function AgentPage() {
         </div>
       )}
 
+      {duplicating && (
+        <DuplicateDialog
+          agent={agent}
+          onCancel={() => setDuplicating(false)}
+          onDone={(a) => {
+            setDuplicating(false);
+            nav(`/agents/${a.id}`);
+          }}
+        />
+      )}
       {upgradeTo !== null && (
         <UpgradeDialog
           agent={agent}
@@ -193,6 +207,85 @@ export default function AgentPage() {
         />
       )}
     </>
+  );
+}
+
+function DuplicateDialog({
+  agent,
+  onCancel,
+  onDone,
+}: {
+  agent: Agent;
+  onCancel: () => void;
+  onDone: (a: Agent) => void;
+}) {
+  const [name, setName] = useState(`${agent.name}-2`.slice(0, 32));
+  const [token, setToken] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [copyPersona, setCopyPersona] = useState(true);
+  const [copyMemory, setCopyMemory] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onCancel}>
+      <form
+        className="modal"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError(null);
+          try {
+            onDone(
+              await api.duplicate(agent.id, {
+                name: name.trim().toLowerCase(),
+                telegram_token: token.trim(),
+                api_key: apiKey.trim(),
+                copy_persona: copyPersona,
+                copy_memory: copyMemory,
+              }),
+            );
+          } catch (err) {
+            setError((err as Error).message);
+            setBusy(false);
+          }
+        }}
+      >
+        <h2>Duplicate {agent.name}</h2>
+        <p className="small muted">
+          Copies the model, API key, allowed users and resources. The copy needs its own Telegram bot (create one with{" "}
+          <span className="mono">@BotFather</span>).
+        </p>
+        <Field label="New agent name">
+          <input value={name} onChange={(e) => setName(e.target.value)} required pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]" />
+        </Field>
+        <Field label="New bot token">
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} required className="mono" autoComplete="off" placeholder="123456789:AA…" />
+        </Field>
+        <Field label="API key (optional)" hint={`Leave empty to reuse ${agent.api_key_masked || "the same key"}.`}>
+          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="mono" autoComplete="off" />
+        </Field>
+        <label className="check">
+          <input type="checkbox" checked={copyPersona} onChange={(e) => setCopyPersona(e.target.checked)} />
+          <span>Copy persona (AGENT.md, SOUL.md, USER.md, HEARTBEAT.md)</span>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={copyMemory} onChange={(e) => setCopyMemory(e.target.checked)} />
+          <span>Copy memory (MEMORY.md)</span>
+        </label>
+        <ErrorBox error={error} />
+        <div className="row end">
+          <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy}>
+            {busy ? "Creating…" : "Create copy"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

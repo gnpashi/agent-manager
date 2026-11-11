@@ -13,7 +13,7 @@ from ..settings import get_settings
 from .docker_service import PICOCLAW_HOME, DockerService
 from .notifier import notify
 from .picoclaw_config import PROVIDERS, AgentConfigInput, normalize_allow_entry, render_config
-from .telegram import get_bot_username
+from .telegram import TelegramError, check_token_format, get_bot_username
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,11 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$")
 # Overwrites any .security.yml written by `picoclaw onboard`, so it cannot
 # override the values we write to config.json.
 SECURITY_YML = b"# Managed by agent-manager. Secrets live in config.json.\n{}\n"
+
+
+def _slug(username: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", username.lower()).strip("-")[:32].strip("-")
+    return s if len(s) >= 3 else ""
 
 
 class AgentError(Exception):
@@ -195,8 +200,152 @@ class AgentService:
         self.db.commit()
         return agent
 
-    def provision(self, agent_id: str) -> None:
-        """Slow part of creation (pull image, onboard, start). Runs in the background."""
+    # ---------- batch / duplicate ----------
+    def plan_batch(
+        self,
+        *,
+        items: list[dict],
+        template_agent_id: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key: str = "",
+        api_base: str | None = None,
+        allow_from: list[str] | None = None,
+        exec_enabled: bool | None = None,
+        mem_limit: str | None = None,
+        cpus: float | None = None,
+        description: str = "",
+        name_prefix: str = "agent",
+        copy_persona: bool = False,
+        copy_memory: bool = False,
+    ) -> dict:
+        """Validate a batch without creating anything.
+
+        Returns {"ok", "error", "items": [{line, name, bot_username, error}], "settings", "seed_files"}.
+        Every item is checked; nothing is created unless all pass.
+        """
+        tpl = self.get(template_agent_id) if template_agent_id else None
+
+        def pick(value, attr, default):
+            if value not in (None, "", []):
+                return value
+            return getattr(tpl, attr) if tpl else default
+
+        settings = {
+            "provider": pick(provider, "provider", ""),
+            "model": (pick(model, "model", "") or "").strip(),
+            "api_base": (pick(api_base, "api_base", "") or "").strip(),
+            "allow_from": pick(allow_from, "allow_from", []),
+            "exec_enabled": pick(exec_enabled, "exec_enabled", False),
+            "mem_limit": pick(mem_limit, "mem_limit", self.s.agent_mem_limit),
+            "cpus": pick(cpus, "cpus", self.s.agent_cpus),
+            "description": description.strip() or (tpl.description if tpl else ""),
+        }
+        key = api_key.strip() or (_secret(tpl, "llm_api_key") if tpl else "")
+        out: dict = {"ok": False, "error": "", "items": [], "settings": settings, "seed_files": {}, "api_key": key}
+        try:
+            self._validate_common(settings["provider"], settings["model"])
+            if not key and settings["provider"] != "ollama":
+                raise AgentError("API key is required")
+            settings["allow_from"] = _clean_allow_from(settings["allow_from"])
+            if not items:
+                raise AgentError("Add at least one bot token")
+            existing = self.all()
+            if len(existing) + len(items) > self.s.max_agents:
+                raise AgentError(
+                    f"That would make {len(existing) + len(items)} agents; the limit is {self.s.max_agents}"
+                )
+        except AgentError as e:
+            out["error"] = str(e)
+            return out
+
+        taken = {a.name for a in existing}
+        seen_tokens: set[str] = set()
+        counter = 1
+        for i, it in enumerate(items):
+            row = {"line": it.get("line", i + 1), "name": "", "bot_username": "", "error": ""}
+            out["items"].append(row)
+            token = (it.get("telegram_token") or "").strip()
+            try:
+                check_token_format(token)
+                h = crypto.token_fingerprint(token)
+                if h in seen_tokens:
+                    raise AgentError("Same bot token appears twice in this batch")
+                seen_tokens.add(h)
+                self._check_token_unique(h)
+                row["bot_username"] = get_bot_username(token)
+                explicit = (it.get("name") or "").strip().lower()
+                if explicit:
+                    if not NAME_RE.match(explicit):
+                        raise AgentError(f"Invalid name '{explicit}' (3-32 chars: a-z, 0-9, -)")
+                    if explicit in taken:
+                        raise AgentError(f"Name '{explicit}' is already used")
+                    name = explicit
+                else:
+                    base = _slug(row["bot_username"])
+                    if not base:
+                        while f"{name_prefix}-{counter}" in taken:
+                            counter += 1
+                        base = f"{name_prefix}-{counter}"
+                    name, n = base, 2
+                    while name in taken:
+                        name = f"{base[:29]}-{n}"
+                        n += 1
+                    if not NAME_RE.match(name):
+                        raise AgentError(f"Could not derive a valid name from '{base}'; give one explicitly")
+                taken.add(name)
+                row["name"] = name
+                row["_token"], row["_hash"] = token, h
+            except (AgentError, TelegramError) as e:
+                row["error"] = str(e)
+
+        if tpl and (copy_persona or copy_memory) and tpl.container_id:
+            for fname in PERSONA_FILES:
+                is_memory = fname.startswith("memory/")
+                if (is_memory and not copy_memory) or (not is_memory and not copy_persona):
+                    continue
+                data = self.docker.read_file(tpl.container_id, self._persona_path(fname))
+                if data is not None:
+                    out["seed_files"][f"workspace/{fname}"] = data
+        out["ok"] = not any(r["error"] for r in out["items"])
+        if not out["ok"]:
+            out["error"] = "Fix the highlighted lines; nothing was created."
+        return out
+
+    def create_batch(self, plan: dict) -> list[Agent]:
+        """Create the agents of a validated plan (from plan_batch). Provision them afterwards."""
+        if not plan["ok"]:
+            raise AgentError(plan["error"] or "Batch is not valid")
+        s = plan["settings"]
+        agents = []
+        for row in plan["items"]:
+            agent = Agent(
+                name=row["name"],
+                description=s["description"],
+                status=AgentStatus.CREATING,
+                image=self.s.picoclaw_image,
+                volume_name=f"picoclaw-{row['name']}-data",
+                provider=s["provider"],
+                model=s["model"],
+                api_base=s["api_base"],
+                telegram_bot_username=row["bot_username"],
+                telegram_token_hash=row["_hash"],
+                allow_from=s["allow_from"],
+                exec_enabled=s["exec_enabled"],
+                mem_limit=s["mem_limit"],
+                cpus=s["cpus"],
+            )
+            _set_secret(agent, "llm_api_key", plan["api_key"])
+            _set_secret(agent, "telegram_token", row["_token"])
+            self.db.add(agent)
+            _event(self.db, agent, "create_requested", f"{s['provider']}/{s['model']} (batch)")
+            agents.append(agent)
+        self.db.commit()
+        return agents
+
+    def provision(self, agent_id: str, seed_files: dict[str, bytes] | None = None) -> None:
+        """Slow part of creation (pull image, onboard, start). Runs in the background.
+        seed_files (paths relative to ~/.picoclaw) are written before the first start."""
         agent = self.get(agent_id)
         d = self.docker
         try:
@@ -204,14 +353,14 @@ class AgentService:
             d.ensure_image(agent.image)
             d.create_volume(agent.volume_name, agent.id)
             d.run_onboard(agent.image, agent.volume_name, agent.id)
-            self._create_and_start(agent, agent.image)
+            self._create_and_start(agent, agent.image, seed_files)
             self._await_health(agent, "created")
         except Exception as e:  # noqa: BLE001 - surface any Docker error to the UI
             log.exception("provisioning %s failed", agent.name)
             self._set_error(agent, f"Provisioning failed: {e}")
             self.db.commit()
 
-    def _create_and_start(self, agent: Agent, image: str) -> None:
+    def _create_and_start(self, agent: Agent, image: str, seed_files: dict[str, bytes] | None = None) -> None:
         """Create the agent container from `image` on its existing volume, write config, start."""
         agent.container_id = self.docker.create_agent_container(
             agent_id=agent.id,
@@ -224,6 +373,8 @@ class AgentService:
         agent.image = image
         self.db.commit()
         self.docker.write_files(agent.container_id, _config_files(agent))
+        if seed_files:
+            self.docker.write_files(agent.container_id, seed_files)
         self.docker.start(agent.container_id)
 
     def _set_error(self, agent: Agent, detail: str, alert: bool = True) -> None:

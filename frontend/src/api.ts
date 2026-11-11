@@ -62,6 +62,16 @@ export type BackupInfo = {
 export type BackupList = { backups: BackupInfo[]; schedule: { enabled: boolean; hour_utc: number; keep: number } };
 export type RestoreResult = { restored: string[]; errors: Record<string, string> };
 
+export type BatchRow = { line: number; name: string; bot_username: string; error: string };
+export type BatchResult = {
+  ok: boolean;
+  error: string;
+  items: BatchRow[];
+  settings: { provider: string; model: string; allow_from: string[]; mem_limit: string; cpus: number };
+  copied_files: string[];
+  created?: Agent[];
+};
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -129,6 +139,8 @@ export const api = {
     return data as BackupInfo;
   },
   backupUrl: (name: string) => `${BASE}/api/backups/${name}`,
+  batch: (body: Record<string, unknown>) => request<BatchResult>("POST", "/agents/batch", body),
+  duplicate: (id: string, body: Record<string, unknown>) => request<Agent>("POST", `/agents/${id}/duplicate`, body),
   events: (agentId?: string) => request<AgentEvent[]>("GET", `/events${agentId ? `?agent_id=${agentId}` : ""}`),
 };
 

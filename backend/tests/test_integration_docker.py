@@ -180,3 +180,40 @@ def test_real_docker_backup_restore(token):
         for a in svc.all():
             svc.delete(a.id)
         db.close()
+
+
+def test_real_docker_duplicate_with_persona(token):
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    src = svc.create(
+        name="it-src", description="", provider="deepseek", model="deepseek-chat",
+        api_key="sk-x", api_base="", telegram_token=token, allow_from=["42"],
+    )  # fmt: skip
+    try:
+        svc.provision(src.id)
+        db.refresh(src)
+        assert src.status == "running", src.status_detail
+        svc.write_persona(src.id, "SOUL.md", "pirate")
+        svc.write_persona(src.id, "memory/MEMORY.md", "likes rum")
+        plan = svc.plan_batch(
+            template_agent_id=src.id,
+            copy_persona=True,
+            copy_memory=True,
+            items=[{"name": "it-copy", "telegram_token": "987654321:AAAnotherFakeTokenForTests_abcdefghijk"}],
+        )
+        assert plan["ok"], plan
+        copy = svc.create_batch(plan)[0]
+        svc.provision(copy.id, plan["seed_files"])
+        db.refresh(copy)
+        assert copy.status == "running", copy.status_detail
+        files = {f["name"]: f for f in svc.read_persona(copy.id)}
+        assert files["SOUL.md"]["content"] == "pirate"
+        assert files["memory/MEMORY.md"]["content"] == "likes rum"
+        # The onboarded workspace is still intact next to the seeded files.
+        names = tarfile.open(fileobj=io.BytesIO(d.export_volume(copy.container_id))).getnames()
+        assert ".picoclaw/workspace/AGENTS.md" in names
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()

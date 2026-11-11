@@ -9,7 +9,18 @@ from starlette.websockets import WebSocketDisconnect
 from ..auth import require_admin, verify_login, ws_admin
 from ..db import get_db, session_factory
 from .. import crypto
-from ..schemas import AgentCreate, AgentOut, AgentUpdate, AlertSettingsIn, EventOut, LoginIn, PersonaIn, UpgradeIn
+from ..schemas import (
+    AgentCreate,
+    AgentOut,
+    AgentUpdate,
+    AlertSettingsIn,
+    BatchIn,
+    DuplicateIn,
+    EventOut,
+    LoginIn,
+    PersonaIn,
+    UpgradeIn,
+)
 from ..services.agent_service import AgentError, AgentService
 from ..services.docker_service import DockerService
 from ..services import backup, notifier, releases
@@ -82,10 +93,10 @@ def list_agents(svc: AgentService = Depends(service)):
     return [AgentOut.of(a) for a in svc.all()]
 
 
-def _provision_bg(agent_id: str) -> None:
+def _provision_bg(agent_id: str, seed_files: dict[str, bytes] | None = None) -> None:
     db = session_factory()()
     try:
-        AgentService(db, docker_service()).provision(agent_id)
+        AgentService(db, docker_service()).provision(agent_id, seed_files)
     finally:
         db.close()
 
@@ -94,6 +105,53 @@ def _provision_bg(agent_id: str) -> None:
 def create_agent(body: AgentCreate, bg: BackgroundTasks, svc: AgentService = Depends(service)):
     agent = _call(svc.create, **body.model_dump())
     bg.add_task(_provision_bg, agent.id)
+    return AgentOut.of(agent)
+
+
+def _provision_many_bg(agent_ids: list[str], seed_files: dict[str, bytes]) -> None:
+    # Sequential: the image is pulled once and the host isn't hit by N onboardings at once.
+    for aid in agent_ids:
+        _provision_bg(aid, seed_files)
+
+
+def _public_plan(plan: dict) -> dict:
+    return {
+        "ok": plan["ok"],
+        "error": plan["error"],
+        "items": [{k: v for k, v in r.items() if not k.startswith("_")} for r in plan["items"]],
+        "settings": plan["settings"],
+        "copied_files": sorted(plan["seed_files"]),
+    }
+
+
+@router.post("/agents/batch", dependencies=[Depends(require_admin)])
+def create_batch(body: BatchIn, bg: BackgroundTasks, svc: AgentService = Depends(service)):
+    spec = body.model_dump(exclude={"dry_run"})
+    spec["items"] = [i.model_dump() for i in body.items]
+    plan = _call(svc.plan_batch, **spec)
+    out = _public_plan(plan)
+    if body.dry_run or not plan["ok"]:
+        return out
+    agents = _call(svc.create_batch, plan)
+    bg.add_task(_provision_many_bg, [a.id for a in agents], plan["seed_files"])
+    out["created"] = [AgentOut.of(a).model_dump(mode="json") for a in agents]
+    return out
+
+
+@router.post("/agents/{agent_id}/duplicate", response_model=AgentOut, status_code=202, dependencies=[Depends(require_admin)])
+def duplicate_agent(agent_id: str, body: DuplicateIn, bg: BackgroundTasks, svc: AgentService = Depends(service)):
+    plan = _call(
+        svc.plan_batch,
+        template_agent_id=agent_id,
+        api_key=body.api_key,
+        copy_persona=body.copy_persona,
+        copy_memory=body.copy_memory,
+        items=[{"name": body.name, "telegram_token": body.telegram_token}],
+    )
+    if not plan["ok"]:
+        raise HTTPException(400, (plan["items"] and plan["items"][0]["error"]) or plan["error"])
+    agent = _call(svc.create_batch, plan)[0]
+    bg.add_task(_provision_bg, agent.id, plan["seed_files"])
     return AgentOut.of(agent)
 
 

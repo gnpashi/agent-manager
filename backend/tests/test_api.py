@@ -64,7 +64,10 @@ class FakeDocker:
         self._vol(cid)[path.removeprefix("/root/.picoclaw/")] = data
 
     def write_files(self, cid, files):
-        self.files[cid] = files
+        self.files.setdefault(cid, {}).update(files)
+        for k, v in files.items():
+            if k.startswith("workspace/"):
+                self._vol(cid)[k] = v
 
     def start(self, cid):
         self.containers[cid]["status"] = "running"
@@ -422,4 +425,112 @@ def test_backup_prune(authed, fake):
         names.append(authed.post("/api/backups", headers=H).json()["name"])
     removed = backup.prune(2)
     assert sorted(removed) == sorted(names[:2])
-    assert [b["name"] for b in backup.list_backups()] == sorted(names[2:], reverse=True)
+    # Newest first, by creation time (names created in the same second get -N suffixes,
+    # which plain string sorting would order wrongly).
+    assert [b["name"] for b in backup.list_backups()] == list(reversed(names[2:]))
+
+
+T3 = "111111111:AAThirdFakeTokenForTests_abcdefghijklm"
+T4 = "222222222:AAFourthFakeTokenForTests_abcdefghijkl"
+
+
+def test_duplicate_agent(authed, fake, token, token2):
+    src = _create(authed, token, "bot-one")
+    authed.put(f"/api/agents/{src}/persona/AGENT.md", json={"content": "be helpful"}, headers=H)
+    authed.put(f"/api/agents/{src}/persona/memory/MEMORY.md", json={"content": "secret memory"}, headers=H)
+
+    r = authed.post(f"/api/agents/{src}/duplicate", json={"name": "bot-copy", "telegram_token": token2}, headers=H)
+    assert r.status_code == 202, r.text
+    copy = r.json()
+    assert copy["model"] == "deepseek-chat" and copy["allow_from"] == ["111", "@someone"]
+    assert copy["api_key_masked"] == "••••cdef"  # same LLM key reused
+    copy = authed.get(f"/api/agents/{copy['id']}").json()
+    assert copy["status"] == "running"
+    files = {f["name"]: f for f in authed.get(f"/api/agents/{copy['id']}/persona").json()}
+    assert files["AGENT.md"]["content"] == "be helpful"
+    assert not files["memory/MEMORY.md"]["exists"]  # memory not copied unless asked
+
+    r = authed.post(
+        f"/api/agents/{src}/duplicate",
+        json={"name": "bot-copy2", "telegram_token": T3, "copy_memory": True, "api_key": "sk-other-key-9999"},
+        headers=H,
+    )
+    c2 = r.json()
+    assert c2["api_key_masked"] == "••••9999"
+    files = {f["name"]: f for f in authed.get(f"/api/agents/{c2['id']}/persona").json()}
+    assert files["memory/MEMORY.md"]["content"] == "secret memory"
+
+    # Same bot token or name as an existing agent is refused.
+    r = authed.post(f"/api/agents/{src}/duplicate", json={"name": "bot-x", "telegram_token": token}, headers=H)
+    assert r.status_code == 400 and "already used" in r.json()["detail"]
+    r = authed.post(f"/api/agents/{src}/duplicate", json={"name": "bot-copy", "telegram_token": T4}, headers=H)
+    assert r.status_code == 400 and "already used" in r.json()["detail"]
+
+
+def test_batch_check_and_create(authed, fake, token, token2, monkeypatch):
+    from app.services import agent_service
+
+    names = {token: "SupportBot_1", token2: "Sales-Bot", T3: "x"}  # "x" is too short to use as a name
+    monkeypatch.setattr(agent_service, "get_bot_username", lambda t: names.get(t, ""))
+    tpl = _create(authed, T4, "template")
+    authed.put(f"/api/agents/{tpl}/persona/SOUL.md", json={"content": "friendly"}, headers=H)
+
+    body = {
+        "template_agent_id": tpl,
+        "copy_persona": True,
+        "name_prefix": "shop",
+        "items": [
+            {"line": 1, "telegram_token": token},
+            {"line": 2, "telegram_token": token2},
+            {"line": 3, "telegram_token": T3},
+            {"line": 4, "name": "custom-name", "telegram_token": "999999999:AAFifthFakeTokenForTests_abcdefghijklm"},
+        ],
+    }
+    r = authed.post("/api/agents/batch", json={**body, "dry_run": True}, headers=H)
+    plan = r.json()
+    assert plan["ok"], plan
+    assert [i["name"] for i in plan["items"]] == ["supportbot-1", "sales-bot", "shop-1", "custom-name"]
+    assert plan["settings"]["model"] == "deepseek-chat" and plan["copied_files"] == ["workspace/SOUL.md"]
+    assert "_token" not in str(plan) and token not in r.text
+    assert len(authed.get("/api/agents").json()) == 1  # dry run created nothing
+
+    r = authed.post("/api/agents/batch", json=body, headers=H)
+    out = r.json()
+    assert out["ok"] and len(out["created"]) == 4
+    agents = {a["name"]: a for a in authed.get("/api/agents").json()}
+    assert set(agents) == {"template", "supportbot-1", "sales-bot", "shop-1", "custom-name"}
+    assert all(a["status"] == "running" for a in agents.values())
+    soul = {f["name"]: f for f in authed.get(f"/api/agents/{agents['shop-1']['id']}/persona").json()}["SOUL.md"]
+    assert soul["content"] == "friendly"
+
+
+def test_batch_errors_create_nothing(authed, fake, token, token2):
+    _create(authed, token, "existing")
+    body = {
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "api_key": "sk-batch-0000",
+        "allow_from": ["42"],
+        "items": [
+            {"line": 1, "telegram_token": token2},
+            {"line": 2, "telegram_token": token2},  # duplicate in batch
+            {"line": 3, "telegram_token": token},  # used by an existing agent
+            {"line": 4, "telegram_token": "garbage"},
+            {"line": 5, "name": "existing", "telegram_token": T3},
+        ],
+    }
+    out = authed.post("/api/agents/batch", json=body, headers=H).json()
+    assert not out["ok"] and "nothing was created" in out["error"]
+    errs = {i["line"]: i["error"] for i in out["items"]}
+    assert errs[1] == "" and "twice" in errs[2] and "already used" in errs[3]
+    assert "Telegram bot token" in errs[4] and "already used" in errs[5]
+    assert [a["name"] for a in authed.get("/api/agents").json()] == ["existing"]
+
+    out = authed.post("/api/agents/batch", json={**body, "api_key": "", "items": body["items"][:1]}, headers=H).json()
+    assert not out["ok"] and out["error"] == "API key is required"
+
+    from app.settings import get_settings
+
+    many = [{"telegram_token": f"{100000000 + i}:AAManyFakeTokensForTests_abcdefghijk{i:02d}"} for i in range(get_settings().max_agents)]
+    out = authed.post("/api/agents/batch", json={**body, "items": many}, headers=H).json()
+    assert not out["ok"] and "limit" in out["error"]

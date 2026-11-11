@@ -607,3 +607,17 @@ tr.clickable:hover td {
     display: none;
   }
 }
+
+.tokens {
+  min-height: 160px;
+  font-size: 13px;
+  resize: vertical;
+}
+.check-row {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.error-text {
+  color: var(--danger);
+}

@@ -46,9 +46,14 @@ export default function Dashboard() {
           <h1>Agents</h1>
           <p className="muted">PicoClaw agents running in isolated Docker containers, connected to Telegram.</p>
         </div>
-        <Link to="/agents/new" className="btn primary">
-          + New agent
-        </Link>
+        <div className="row gap-sm actions">
+          <Link to="/agents/batch" className="btn">
+            + Batch
+          </Link>
+          <Link to="/agents/new" className="btn primary">
+            + New agent
+          </Link>
+        </div>
       </div>
       <ErrorBox error={error} />
       {agents === null ? (

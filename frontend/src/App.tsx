@@ -7,6 +7,7 @@ import NewAgent from "./pages/NewAgent";
 import AgentPage from "./pages/AgentPage";
 import SettingsPage from "./pages/SettingsPage";
 import BackupsPage from "./pages/BackupsPage";
+import BatchPage from "./pages/BatchPage";
 
 export default function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
@@ -44,6 +45,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/agents/new" element={<NewAgent />} />
+          <Route path="/agents/batch" element={<BatchPage />} />
           <Route path="/agents/:id" element={<AgentPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/backups" element={<BackupsPage />} />
