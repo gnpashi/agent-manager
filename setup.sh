@@ -7,6 +7,23 @@ cd "$(dirname "$0")"
 COMPOSE=(docker compose -f deploy/docker-compose.yml --env-file .env)
 TS_COMPOSE=(docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tailscale.yml --env-file .env)
 
+# Locate the tailscale CLI. It is not always on PATH (e.g. snap installs under
+# sudo, Synology packages) and is sometimes only inside a Docker container.
+TS=()
+find_tailscale() {
+  if [ -n "${TAILSCALE_BIN:-}" ]; then TS=("$TAILSCALE_BIN"); return 0; fi
+  local p
+  p=$(command -v tailscale 2>/dev/null || true)
+  for c in "$p" /usr/bin/tailscale /usr/sbin/tailscale /usr/local/bin/tailscale /snap/bin/tailscale \
+           /var/packages/Tailscale/target/bin/tailscale /opt/tailscale/tailscale; do
+    if [ -n "$c" ] && [ -x "$c" ]; then TS=("$c"); return 0; fi
+  done
+  local ctr
+  ctr=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk 'tolower($2) ~ /tailscale/ {print $1; exit}')
+  if [ -n "$ctr" ]; then TS=(docker exec "$ctr" tailscale); TS_CONTAINER="$ctr"; return 0; fi
+  return 1
+}
+
 if ! docker info >/dev/null 2>&1; then
   echo "Cannot talk to Docker. Run: sudo usermod -aG docker \$USER && newgrp docker   (or run this script with sudo)"
   exit 1
@@ -27,7 +44,12 @@ read -rp "Choose [1]: " mode
 mode=${mode:-1}
 
 if [ "$mode" = "1" ]; then
-  command -v tailscale >/dev/null || { echo "tailscale is not installed on this server"; exit 1; }
+  if find_tailscale; then
+    echo "Using tailscale: ${TS[*]}"
+  else
+    echo "Note: could not find the tailscale command. The site will still be set up;"
+    echo "you will get the one command to run at the end."
+  fi
   site="tailscale"
 else
   ip=$(curl -fsS -4 --max-time 5 https://api.ipify.org || true)
@@ -100,15 +122,29 @@ if [ "$mode" = "1" ]; then
   "${TS_COMPOSE[@]}" up -d app
   SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
   serve_args=(--bg); [ -n "$base" ] && serve_args+=(--set-path "$base")
-  if ! $SUDO tailscale serve "${serve_args[@]}" 8000; then
+  manual="sudo tailscale serve ${serve_args[*]} 8000"
+  if [ ${#TS[@]} -eq 0 ]; then
+    echo
+    echo "The app is running on this server at http://127.0.0.1:8000${base}/"
+    echo "To publish it on your tailnet, run (with the full path to tailscale if needed):"
+    echo "    $manual"
+    echo "Find the tailscale binary with:  which tailscale || sudo find / -name tailscale -type f 2>/dev/null"
+  elif [ -n "${TS_CONTAINER:-}" ] && [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$TS_CONTAINER")" != "host" ]; then
+    echo
+    echo "Tailscale runs in the container '$TS_CONTAINER' without host networking, so it"
+    echo "cannot reach 127.0.0.1:8000 on the host. Either run that container with"
+    echo "network_mode: host, or install tailscale on the host, then run:"
+    echo "    $manual"
+  elif ! $SUDO "${TS[@]}" serve "${serve_args[@]}" 8000; then
     echo
     echo "tailscale serve failed. In the Tailscale admin console (DNS page) enable"
-    echo "MagicDNS and HTTPS Certificates, then run:  sudo tailscale serve ${serve_args[*]} 8000"
+    echo "MagicDNS and HTTPS Certificates, then run:  $manual"
     exit 1
+  else
+    echo
+    echo "Done. Open https://<this-server>.<tailnet>.ts.net${base}/ from any device on your tailnet:"
+    $SUDO "${TS[@]}" serve status || true
   fi
-  echo
-  echo "Done. Open https://<this-server>.<tailnet>.ts.net${base}/ from any device on your tailnet:"
-  $SUDO tailscale serve status || true
   echo "Username: admin"
 else
   "${COMPOSE[@]}" up -d
