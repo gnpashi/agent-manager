@@ -169,9 +169,9 @@ class DockerService:
             return ""
         return c.logs(tail=tail, timestamps=True).decode(errors="replace")
 
-    def stream_logs(self, container_id: str, tail: int = 100):
+    def stream_logs(self, container_id: str, tail: int | str = 100, since: float | int | None = None):
         c = self.client.containers.get(container_id)
-        return c.logs(stream=True, follow=True, tail=tail, timestamps=True)
+        return c.logs(stream=True, follow=True, tail=tail, since=since, timestamps=True)
 
     def stats(self, container_id: str) -> dict | None:
         try:

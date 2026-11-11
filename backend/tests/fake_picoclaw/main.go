@@ -40,6 +40,12 @@ func main() {
 		gateway()
 	case "gateway":
 		gateway()
+	case "quiet":
+		// Logs once and then stays silent, like an idle PicoClaw gateway.
+		fmt.Println("quiet: started")
+		for {
+			time.Sleep(time.Hour)
+		}
 	default:
 		fmt.Println("unknown command", args[0])
 		os.Exit(2)

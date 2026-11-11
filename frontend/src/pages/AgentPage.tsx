@@ -162,27 +162,72 @@ function Stat({ label, value, mono }: { label: string; value: string; mono?: boo
   );
 }
 
+// PicoClaw prints a colored banner; drop terminal escape codes for display.
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+
 function Logs({ agentId, running }: { agentId: string; running: boolean }) {
   const [text, setText] = useState("");
-  const [live, setLive] = useState(false);
+  const [state, setState] = useState<"live" | "connecting" | "snapshot">(running ? "connecting" : "snapshot");
   const ref = useRef<HTMLPreElement>(null);
   const stick = useRef(true);
 
   useEffect(() => {
-    let ws: WebSocket | null = null;
     let cancelled = false;
-    // A running agent gets its recent tail from the live stream itself;
-    // otherwise show a one-off snapshot.
-    if (!running) api.logs(agentId).then((r) => !cancelled && setText(r.logs));
-    if (running) {
+    let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+
+    if (!running) {
+      setState("snapshot");
+      api.logs(agentId).then((r) => !cancelled && setText(r.logs));
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const connect = () => {
+      if (cancelled) return;
+      setState("connecting");
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}${BASE}/api/agents/${agentId}/logs/stream`);
-      ws.onopen = () => setLive(true);
-      ws.onmessage = (m) => setText((t) => (t + m.data).slice(-200_000));
-      ws.onclose = () => setLive(false);
-    }
+      let fresh = true;
+      ws.onopen = () => {
+        attempt = 0;
+        setState("live");
+      };
+      ws.onmessage = (m) => {
+        if (!m.data) return; // server keepalive
+        // Each connection starts with the recent tail, so replace instead of appending.
+        if (fresh) {
+          fresh = false;
+          setText(m.data);
+        } else {
+          setText((t) => (t + m.data).slice(-200_000));
+        }
+      };
+      ws.onclose = () => {
+        if (cancelled) return;
+        setState("connecting");
+        attempt += 1;
+        retry = setTimeout(connect, Math.min(1000 * 2 ** Math.min(attempt, 4), 15000));
+      };
+    };
+    connect();
+
+    // Mobile browsers drop sockets in the background; reconnect when visible again.
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && ws && ws.readyState > WebSocket.OPEN) {
+        clearTimeout(retry);
+        attempt = 0;
+        connect();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
     return () => {
       cancelled = true;
+      clearTimeout(retry);
+      document.removeEventListener("visibilitychange", onVisible);
       ws?.close();
     };
   }, [agentId, running]);
@@ -191,10 +236,12 @@ function Logs({ agentId, running }: { agentId: string; running: boolean }) {
     if (stick.current && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
   }, [text]);
 
+  const label = { live: "● Live", connecting: "○ Connecting…", snapshot: "Snapshot (agent not running)" }[state];
+
   return (
     <div className="card logs-card">
       <div className="row between logs-head">
-        <span className="small muted">{live ? "● Live" : "Snapshot"}</span>
+        <span className={`small ${state === "live" ? "ok" : "muted"}`}>{label}</span>
       </div>
       <pre
         className="logs"
@@ -204,7 +251,7 @@ function Logs({ agentId, running }: { agentId: string; running: boolean }) {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
-        {text || "No logs yet."}
+        {stripAnsi(text) || "No logs yet."}
       </pre>
     </div>
   );

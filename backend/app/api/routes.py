@@ -1,5 +1,4 @@
 import asyncio
-import threading
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
@@ -11,6 +10,7 @@ from ..db import get_db, session_factory
 from ..schemas import AgentCreate, AgentOut, AgentUpdate, EventOut, LoginIn
 from ..services.agent_service import AgentError, AgentService
 from ..services.docker_service import DockerService
+from ..services.log_stream import LogFollower, follow_until_stopped
 from ..services.picoclaw_config import PROVIDERS
 from ..services.telegram import TelegramError
 from ..settings import get_settings
@@ -168,32 +168,43 @@ async def stream_logs(ws: WebSocket, agent_id: str):
     await ws.accept()
 
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1000)
-    stop = threading.Event()
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2000)
 
-    def pump():
-        try:
-            stream = docker_service().stream_logs(cid)
-            for chunk in stream:
-                if stop.is_set():
-                    break
-                loop.call_soon_threadsafe(queue.put_nowait, chunk.decode(errors="replace"))
-        except Exception as e:  # noqa: BLE001
-            loop.call_soon_threadsafe(queue.put_nowait, f"[log stream ended: {e}]\n")
-        finally:
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+    def emit(text: str) -> None:
+        def put():
+            if not queue.full():
+                queue.put_nowait(text)
 
-    threading.Thread(target=pump, daemon=True).start()
-    try:
+        loop.call_soon_threadsafe(put)
+
+    d = docker_service()
+    follower = LogFollower(lambda tail, since: d.stream_logs(cid, tail=tail, since=since), emit)
+    follow_until_stopped(follower)
+
+    async def drain_client():
+        # Returns when the browser disconnects.
         while True:
-            line = await queue.get()
-            if line is None:
-                break
-            await ws.send_text(line)
-    except WebSocketDisconnect:
+            msg = await ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                return
+
+    client_gone = asyncio.create_task(drain_client())
+    try:
+        while not client_gone.done():
+            getter = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait({getter, client_gone}, timeout=25, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                await ws.send_text(getter.result())
+            else:
+                getter.cancel()
+                if not client_gone.done():
+                    # Keepalive so idle proxies (tailscale serve, etc.) keep the socket open.
+                    await ws.send_text("")
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        stop.set()
+        follower.stop()
+        client_gone.cancel()
         try:
             await ws.close()
         except RuntimeError:
