@@ -12,6 +12,16 @@ A web app, running on a single server, that lets an admin create, manage and del
 | Scale | ~10 concurrent agents |
 | Language | English UI, no RTL/i18n |
 
+## Status
+
+MVP is implemented (milestones 1–5 and most of 6): backend, React UI, compose deployment, unit/API/real-Docker integration tests. Not yet done: a run against the real PicoClaw image with a real bot (blocked in the dev sandbox), Playwright E2E in CI, and backups.
+
+Implementation notes that differ from the original plan:
+- The frontend is built into the backend image and served by FastAPI. There is no separate frontend container.
+- Image: `ghcr.io/sipeed/picoclaw:v0.3.1` (config schema v3). PicoClaw **does** expose `GET /health` on 18790, which the container health check uses.
+- Secrets are written inline in `config.json`, a format v3 accepts. `.security.yml` is overwritten with an empty map so onboarding defaults cannot override them.
+- Agent creation returns 202 right away. Image pull, onboard, start and health wait run in the background, and the UI polls.
+
 ---
 
 ## 1. PicoClaw background
@@ -39,8 +49,7 @@ A web app, running on a single server, that lets an admin create, manage and del
 
 ```
  Browser ──HTTPS──► Caddy (TLS)
-                      ├──► Frontend (React static build)
-                      └──► Backend API (FastAPI) ── SQLite
+                      └──► App (FastAPI API + React static build) ── SQLite
                                  │
                                  └──► docker-socket-proxy ──► Docker Engine
                                                                 │

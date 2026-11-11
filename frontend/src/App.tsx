@@ -1,0 +1,45 @@
+import { useEffect, useState } from "react";
+import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { api } from "./api";
+import Login from "./pages/Login";
+import Dashboard from "./pages/Dashboard";
+import NewAgent from "./pages/NewAgent";
+import AgentPage from "./pages/AgentPage";
+
+export default function App() {
+  const [user, setUser] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    api.me().then((r) => setUser(r.user)).catch(() => setUser(null));
+    const onUnauth = () => setUser(null);
+    window.addEventListener("am:unauthorized", onUnauth);
+    return () => window.removeEventListener("am:unauthorized", onUnauth);
+  }, []);
+
+  if (user === undefined) return <div className="center muted">Loading…</div>;
+  if (user === null) return <Login onLogin={setUser} />;
+
+  return (
+    <>
+      <header className="topbar">
+        <Link to="/" className="brand">
+          <span className="logo">◆</span> Agent Manager
+        </Link>
+        <div className="topbar-right">
+          <span className="muted">{user}</span>
+          <button className="btn ghost sm" onClick={() => api.logout().finally(() => setUser(null))}>
+            Log out
+          </button>
+        </div>
+      </header>
+      <main className="container">
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/agents/new" element={<NewAgent />} />
+          <Route path="/agents/:id" element={<AgentPage />} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </main>
+    </>
+  );
+}

@@ -1,0 +1,94 @@
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+from . import crypto
+from .models import Agent, Event
+
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class AgentCreate(BaseModel):
+    name: str = Field(min_length=3, max_length=32)
+    description: str = ""
+    provider: str
+    model: str
+    api_key: str = ""
+    api_base: str = ""
+    telegram_token: str
+    allow_from: list[str]
+    exec_enabled: bool = False
+    mem_limit: str | None = Field(default=None, pattern=r"^\d+[mg]$")
+    cpus: float | None = Field(default=None, gt=0, le=4)
+
+
+class AgentUpdate(BaseModel):
+    description: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    api_base: str | None = None
+    telegram_token: str | None = None
+    allow_from: list[str] | None = None
+    exec_enabled: bool | None = None
+
+
+class AgentOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    status: str
+    status_detail: str
+    image: str
+    provider: str
+    model: str
+    api_base: str
+    telegram_bot_username: str
+    allow_from: list[str]
+    exec_enabled: bool
+    mem_limit: str
+    cpus: float
+    api_key_masked: str
+    telegram_token_masked: str
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def of(cls, a: Agent) -> "AgentOut":
+        secrets = {s.kind: crypto.decrypt(s.value_encrypted) for s in a.secrets}
+        return cls(
+            id=a.id,
+            name=a.name,
+            description=a.description,
+            status=a.status,
+            status_detail=a.status_detail,
+            image=a.image,
+            provider=a.provider,
+            model=a.model,
+            api_base=a.api_base,
+            telegram_bot_username=a.telegram_bot_username,
+            allow_from=a.allow_from,
+            exec_enabled=a.exec_enabled,
+            mem_limit=a.mem_limit,
+            cpus=a.cpus,
+            api_key_masked=crypto.mask(secrets.get("llm_api_key", "")) if secrets.get("llm_api_key") else "",
+            telegram_token_masked=crypto.mask(secrets.get("telegram_token", "")),
+            created_at=a.created_at,
+            updated_at=a.updated_at,
+        )
+
+
+class EventOut(BaseModel):
+    id: int
+    agent_id: str | None
+    agent_name: str
+    action: str
+    details: str
+    created_at: datetime
+
+    @classmethod
+    def of(cls, e: Event) -> "EventOut":
+        return cls.model_validate(e, from_attributes=True)

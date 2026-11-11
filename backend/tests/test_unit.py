@@ -1,0 +1,78 @@
+import json
+
+import httpx
+import pytest
+
+from app import crypto
+from app.services import telegram
+from app.services.picoclaw_config import AgentConfigInput, build_config, render_config
+
+
+def _cfg(**kw):
+    base = dict(
+        provider="deepseek",
+        model="deepseek-chat",
+        api_key="sk-test",
+        telegram_token="1:abc",
+        allow_from=["12345", "someuser"],
+    )
+    base.update(kw)
+    return AgentConfigInput(**base)
+
+
+def test_config_shape_matches_picoclaw_v3():
+    c = build_config(_cfg())
+    assert c["version"] == 3
+    assert c["agents"]["defaults"]["model_name"] == "default"
+    assert c["agents"]["defaults"]["restrict_to_workspace"] is True
+    assert c["model_list"] == [{"model_name": "default", "model": "deepseek/deepseek-chat", "api_keys": ["sk-test"]}]
+    tg = c["channel_list"]["telegram"]
+    assert tg["enabled"] is True and tg["type"] == "telegram"
+    assert tg["allow_from"] == ["12345", "someuser"]
+    assert tg["settings"]["token"] == "1:abc"
+    assert c["tools"]["exec"]["enabled"] is False
+    assert c["gateway"]["host"] == "0.0.0.0" and c["gateway"]["port"] == 18790
+
+
+def test_config_api_base_and_exec():
+    c = build_config(_cfg(api_base="https://example.com/v1", exec_enabled=True))
+    assert c["model_list"][0]["api_base"] == "https://example.com/v1"
+    assert c["tools"]["exec"]["enabled"] is True
+    json.loads(render_config(_cfg()))
+
+
+def test_config_rejects_unknown_provider():
+    with pytest.raises(ValueError):
+        build_config(_cfg(provider="nope"))
+
+
+def test_crypto_roundtrip_and_mask():
+    enc = crypto.encrypt("secret-value-1234")
+    assert "secret" not in enc
+    assert crypto.decrypt(enc) == "secret-value-1234"
+    assert crypto.mask("secret-value-1234") == "••••1234"
+    assert crypto.token_fingerprint("a") == crypto.token_fingerprint(" a ")
+    assert crypto.token_fingerprint("a") != crypto.token_fingerprint("b")
+
+
+def test_telegram_token_format():
+    telegram.check_token_format("123456789:AAFakeTokenForTestsOnly_abcdefghijklmn")
+    with pytest.raises(telegram.TelegramError):
+        telegram.check_token_format("not-a-token")
+
+
+def test_telegram_getme(monkeypatch, token):
+    from app.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "validate_telegram", True)
+
+    def fake_get(url, timeout):
+        assert url.endswith(f"/bot{token}/getMe")
+        return httpx.Response(200, json={"ok": True, "result": {"username": "my_bot"}})
+
+    monkeypatch.setattr(telegram.httpx, "get", fake_get)
+    assert telegram.get_bot_username(token) == "my_bot"
+
+    monkeypatch.setattr(telegram.httpx, "get", lambda url, timeout: httpx.Response(401, json={"ok": False}))
+    with pytest.raises(telegram.TelegramError, match="rejected"):
+        telegram.get_bot_username(token)

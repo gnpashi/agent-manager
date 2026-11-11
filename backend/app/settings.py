@@ -1,0 +1,42 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Admin login. Generate the hash with: python -m app.hash_password
+    admin_username: str = "admin"
+    admin_password_hash: str
+
+    # Signs the session cookie.
+    session_secret: str
+    # Fernet key that encrypts agent secrets at rest.
+    # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    secrets_key: str
+
+    database_url: str = "sqlite:///./data/agent-manager.db"
+    secure_cookies: bool = True
+    session_max_age: int = 60 * 60 * 12
+
+    # Agent containers
+    picoclaw_image: str = "ghcr.io/sipeed/picoclaw:v0.3.1"
+    agent_network: str = "picoclaw-agents"
+    max_agents: int = 15
+    agent_mem_limit: str = "128m"
+    agent_cpus: float = 0.5
+    agent_pids_limit: int = 256
+    agent_start_timeout: int = 45
+
+    # Telegram bot token validation via getMe
+    telegram_api_base: str = "https://api.telegram.org"
+    validate_telegram: bool = True
+
+    reconcile_interval: int = 30
+    frontend_dist: str = "../frontend/dist"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

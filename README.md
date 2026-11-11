@@ -1,0 +1,89 @@
+# Agent Manager
+
+A small web app for running [PicoClaw](https://github.com/sipeed/picoclaw) AI agents in Docker. Each agent gets its own container, its own Telegram bot and its own LLM API key. A single admin creates, edits, starts, stops and deletes agents from the browser.
+
+- **Backend:** FastAPI, Docker SDK, SQLite. Secrets are encrypted with Fernet.
+- **Frontend:** React + Vite, served by the backend.
+- **Deploy:** Caddy (automatic HTTPS), the app, and `docker-socket-proxy`, all in one compose file.
+
+See [PLAN.md](PLAN.md) for the design.
+
+## Deploy on a server
+
+Requirements: a Linux server with Docker and Compose, plus a DNS name pointing at it.
+
+```bash
+git clone <this repo> agent-manager && cd agent-manager
+cp .env.example .env
+
+# 1. Generate secrets and put them in .env
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"                                  # SESSION_SECRET
+python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"     # SECRETS_KEY (pip install cryptography)
+
+# 2. Build, then generate the admin password hash
+docker compose -f deploy/docker-compose.yml --env-file .env build
+docker compose -f deploy/docker-compose.yml --env-file .env run --rm --no-deps app python -m app.hash_password
+#    paste the result into .env as ADMIN_PASSWORD_HASH='...'   (keep the single quotes)
+
+# 3. Set SITE_ADDRESS in .env, then start
+docker compose -f deploy/docker-compose.yml --env-file .env up -d
+```
+
+Open `https://<SITE_ADDRESS>` and sign in.
+
+### Creating an agent
+
+1. In Telegram, message **@BotFather**, send `/newbot` and copy the token. Each agent needs its own bot.
+2. Get your numeric Telegram user ID, for example from **@userinfobot**.
+3. In the app, click **New agent**, choose the provider and model (for example DeepSeek / `deepseek-chat`), and paste the API key, bot token and your user ID.
+4. The agent is ready when its status is **Running**. Message your bot.
+
+The bot answers only the users in "Allowed Telegram users".
+
+## Local development
+
+```bash
+# backend
+cd backend
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+cp ../.env.example .env   # fill in ADMIN_PASSWORD_HASH, SESSION_SECRET, SECRETS_KEY; add SECURE_COOKIES=false
+.venv/bin/uvicorn app.main:app --reload
+
+# frontend (separate terminal; proxies /api to :8000)
+cd frontend && npm install && npm run dev
+```
+
+### Tests
+
+```bash
+cd backend
+tests/fake_picoclaw/build.sh       # optional: builds a tiny fake PicoClaw image (needs Go) for the Docker integration test
+.venv/bin/python -m pytest -q
+```
+
+- `test_unit.py` covers config rendering, encryption and Telegram validation.
+- `test_api.py` covers the HTTP API against an in-memory Docker fake.
+- `test_integration_docker.py` runs the full lifecycle against a real Docker daemon, using the fake image, and checks that no container or volume is left behind.
+
+## How an agent is built
+
+For each agent the manager:
+
+1. Creates the volume `picoclaw-<name>-data`.
+2. Runs `picoclaw onboard` once to seed the default workspace.
+3. Creates the container `picoclaw-<name>` with:
+   - `cap_drop=ALL` and `no-new-privileges`
+   - 128 MB RAM and 0.5 CPU
+   - no published ports, on the `picoclaw-agents` bridge network
+4. Writes `config.json` (config schema v3) into the volume. The file enables Telegram, the chosen model and `restrict_to_workspace`; the shell `exec` tool is off unless you enable it.
+5. Starts the container and waits for PicoClaw's `/health` endpoint to report healthy.
+
+Every 30 seconds a background reconciler compares Docker's state with the database and flags crashed or missing containers.
+
+Deleting an agent removes its container and its volume. Use **Download data** first to keep a tar of its workspace.
+
+## Security notes
+
+- Agent API keys and bot tokens are encrypted at rest with `SECRETS_KEY`. They are also stored in plaintext inside each agent's own volume, because PicoClaw has to read them.
+- The socket proxy limits which Docker API *sections* the app can reach. It cannot limit the app to its own containers, so treat the app host as trusted.
+- Back up the `app-data` volume (SQLite) and keep `SECRETS_KEY` safe. Without the key, the stored secrets cannot be decrypted.

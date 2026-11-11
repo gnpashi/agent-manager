@@ -1,0 +1,85 @@
+"""Builds the PicoClaw config.json for an agent.
+
+Targets PicoClaw config schema version 3 (PicoClaw v0.3.x). PicoClaw overlays
+this file on top of its built-in defaults, so only the fields we care about are
+written. Secrets are written inline, which v3 accepts (see upstream
+config/config.example.json). The file lives only in the agent's own volume.
+"""
+
+import json
+from dataclasses import dataclass, field
+
+CONFIG_VERSION = 3
+GATEWAY_PORT = 18790
+MODEL_ALIAS = "default"
+
+# Protocols PicoClaw accepts as the "<protocol>/" model prefix (subset we expose).
+PROVIDERS: dict[str, dict] = {
+    "deepseek": {"label": "DeepSeek", "default_model": "deepseek-chat"},
+    "openai": {"label": "OpenAI", "default_model": "gpt-5.4"},
+    "anthropic": {"label": "Anthropic", "default_model": "claude-sonnet-4.6"},
+    "openrouter": {"label": "OpenRouter", "default_model": "openai/gpt-5.4"},
+    "gemini": {"label": "Google Gemini", "default_model": "gemini-2.5-flash"},
+    "groq": {"label": "Groq", "default_model": "llama-3.3-70b-versatile"},
+    "mistral": {"label": "Mistral", "default_model": "mistral-large-latest"},
+    "ollama": {"label": "Ollama (self-hosted)", "default_model": "llama3.2"},
+}
+
+
+@dataclass
+class AgentConfigInput:
+    provider: str
+    model: str
+    api_key: str
+    telegram_token: str
+    allow_from: list[str]
+    api_base: str = ""
+    exec_enabled: bool = False
+    extra_tools: dict = field(default_factory=dict)
+
+
+def build_config(cfg: AgentConfigInput) -> dict:
+    if cfg.provider not in PROVIDERS:
+        raise ValueError(f"Unsupported provider: {cfg.provider}")
+
+    model_entry: dict = {
+        "model_name": MODEL_ALIAS,
+        "model": f"{cfg.provider}/{cfg.model}",
+        "api_keys": [cfg.api_key] if cfg.api_key else [],
+    }
+    if cfg.api_base:
+        model_entry["api_base"] = cfg.api_base
+
+    return {
+        "version": CONFIG_VERSION,
+        "agents": {
+            "defaults": {
+                "workspace": "~/.picoclaw/workspace",
+                "restrict_to_workspace": True,
+                "model_name": MODEL_ALIAS,
+            }
+        },
+        "model_list": [model_entry],
+        "channel_list": {
+            "telegram": {
+                "enabled": True,
+                "type": "telegram",
+                "allow_from": [str(x) for x in cfg.allow_from],
+                "settings": {
+                    "token": cfg.telegram_token,
+                    "streaming": {"enabled": True},
+                },
+            }
+        },
+        "tools": {"exec": {"enabled": cfg.exec_enabled}, **cfg.extra_tools},
+        "gateway": {
+            "host": "0.0.0.0",
+            "port": GATEWAY_PORT,
+            "hot_reload": False,
+            "log_level": "info",
+        },
+    }
+
+
+def render_config(cfg: AgentConfigInput) -> bytes:
+    return json.dumps(build_config(cfg), indent=2).encode()

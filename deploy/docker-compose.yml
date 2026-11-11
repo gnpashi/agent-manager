@@ -1,0 +1,56 @@
+# Production stack. Run from the repo root:
+#   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
+services:
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [frontend]
+    depends_on: [app]
+
+  app:
+    build: ..
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      DATABASE_URL: sqlite:////data/agent-manager.db
+    volumes:
+      - app-data:/data
+    networks: [frontend, docker-api]
+    depends_on: [docker-proxy]
+
+  # The app never sees /var/run/docker.sock directly. This proxy only exposes
+  # the API sections the manager needs (no swarm, secrets, plugins, build...).
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      POST: 1
+      CONTAINERS: 1
+      VOLUMES: 1
+      NETWORKS: 1
+      IMAGES: 1
+      INFO: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+
+networks:
+  frontend:
+  docker-api:
+    internal: true
+
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:

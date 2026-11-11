@@ -1,0 +1,76 @@
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class AgentStatus:
+    CREATING = "creating"
+    RUNNING = "running"
+    STARTING = "starting"
+    STOPPED = "stopped"
+    ERROR = "error"
+    DELETING = "deleting"
+
+
+class Agent(Base):
+    __tablename__ = "agents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default=AgentStatus.CREATING)
+    status_detail: Mapped[str] = mapped_column(Text, default="")
+
+    image: Mapped[str] = mapped_column(String(255))
+    container_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    volume_name: Mapped[str] = mapped_column(String(128))
+
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(128))
+    api_base: Mapped[str] = mapped_column(String(255), default="")
+
+    telegram_bot_username: Mapped[str] = mapped_column(String(64), default="")
+    telegram_token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    allow_from: Mapped[list] = mapped_column(JSON, default=list)
+
+    exec_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    mem_limit: Mapped[str] = mapped_column(String(16))
+    cpus: Mapped[float] = mapped_column(Float)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    secrets: Mapped[list["AgentSecret"]] = relationship(
+        back_populates="agent", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class AgentSecret(Base):
+    __tablename__ = "agent_secrets"
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), primary_key=True)  # llm_api_key | telegram_token
+    value_encrypted: Mapped[str] = mapped_column(Text)
+
+    agent: Mapped[Agent] = relationship(back_populates="secrets")
+
+
+class Event(Base):
+    """Audit log. Not tied by FK so entries survive agent deletion."""
+
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    agent_name: Mapped[str] = mapped_column(String(64), default="")
+    action: Mapped[str] = mapped_column(String(32))
+    details: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

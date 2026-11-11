@@ -1,0 +1,90 @@
+"""End-to-end lifecycle against a real Docker daemon, using the fake PicoClaw
+image (build it with tests/fake_picoclaw/build.sh). Skipped if unavailable."""
+
+import json
+import tarfile
+import io
+
+import pytest
+
+docker = pytest.importorskip("docker")
+
+from app.db import session_factory  # noqa: E402
+from app.services.agent_service import AgentService  # noqa: E402
+from app.services.docker_service import DockerService  # noqa: E402
+from app.settings import get_settings  # noqa: E402
+
+
+def _docker_ready():
+    try:
+        c = docker.from_env()
+        c.ping()
+        c.images.get(get_settings().picoclaw_image)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+pytestmark = pytest.mark.skipif(not _docker_ready(), reason="Docker or fake PicoClaw image not available")
+
+
+def test_real_docker_lifecycle(token):
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-agent",
+        description="integration",
+        provider="deepseek",
+        model="deepseek-chat",
+        api_key="sk-integration",
+        api_base="",
+        telegram_token=token,
+        allow_from=["42"],
+    )
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+
+        c = d.client.containers.get(agent.container_id)
+        hc = c.attrs["HostConfig"]
+        assert hc["CapDrop"] == ["ALL"]
+        assert "no-new-privileges" in hc["SecurityOpt"][0]
+        assert hc["Memory"] == 128 * 1024 * 1024
+        assert hc["PortBindings"] in (None, {})
+        assert c.labels["agent-manager.id"] == agent.id
+
+        # Config inside the volume is what we rendered; onboard workspace is kept.
+        raw = d.export_volume(agent.container_id)
+        with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+            names = t.getnames()
+            cfg = json.load(t.extractfile(".picoclaw/config.json"))
+        assert ".picoclaw/workspace/AGENTS.md" in names
+        assert cfg["channel_list"]["telegram"]["settings"]["token"] == token
+        assert "gateway starting model=deepseek/deepseek-chat" in d.logs(agent.container_id)
+
+        svc.stop(agent.id)
+        assert d.inspect(agent.container_id)["status"] == "exited"
+        svc.start(agent.id)
+        assert agent.status == "running"
+
+        svc.update(agent.id, {"model": "deepseek-reasoner"})
+        assert agent.status == "running"
+        assert "model=deepseek/deepseek-reasoner" in d.logs(agent.container_id, tail=20)
+
+        # Simulate a crash and let the reconciler notice.
+        c.kill()
+        c.update(restart_policy={"Name": "no"})
+        svc.reconcile()
+        db.refresh(agent)
+        assert agent.status == "error"
+    finally:
+        cid, vol = agent.container_id, agent.volume_name
+        svc.delete(agent.id)
+        db.close()
+
+    with pytest.raises(docker.errors.NotFound):
+        d.client.containers.get(cid)
+    with pytest.raises(docker.errors.NotFound):
+        d.client.volumes.get(vol)
