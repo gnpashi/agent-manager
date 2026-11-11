@@ -11,7 +11,7 @@ from .. import crypto
 from ..models import Agent, AgentSecret, AgentStatus, Event
 from ..settings import get_settings
 from .docker_service import DockerService
-from .picoclaw_config import PROVIDERS, AgentConfigInput, render_config
+from .picoclaw_config import PROVIDERS, AgentConfigInput, normalize_allow_entry, render_config
 from .telegram import get_bot_username
 
 log = logging.getLogger(__name__)
@@ -71,8 +71,8 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
 def _clean_allow_from(values: list[str]) -> list[str]:
     out = []
     for v in values:
-        v = str(v).strip().lstrip("@")
-        if v:
+        v = normalize_allow_entry(v)
+        if v and v not in out:
             out.append(v)
     if not out:
         raise AgentError("At least one allowed Telegram user ID or username is required")

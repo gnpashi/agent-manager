@@ -38,6 +38,15 @@ class AgentConfigInput:
     extra_tools: dict = field(default_factory=dict)
 
 
+def normalize_allow_entry(value: str) -> str:
+    """PicoClaw matches a bare value against the numeric Telegram user ID and an
+    "@name" value against the username, so usernames must keep their "@"."""
+    v = str(value).strip()
+    if not v or v == "*" or v.startswith("@") or v.lstrip("-").isdigit() or ":" in v or "|" in v:
+        return v
+    return "@" + v
+
+
 def build_config(cfg: AgentConfigInput) -> dict:
     if cfg.provider not in PROVIDERS:
         raise ValueError(f"Unsupported provider: {cfg.provider}")
@@ -64,7 +73,7 @@ def build_config(cfg: AgentConfigInput) -> dict:
             "telegram": {
                 "enabled": True,
                 "type": "telegram",
-                "allow_from": [str(x) for x in cfg.allow_from],
+                "allow_from": [e for e in (normalize_allow_entry(x) for x in cfg.allow_from) if e],
                 "settings": {
                     "token": cfg.telegram_token,
                     "streaming": {"enabled": True},

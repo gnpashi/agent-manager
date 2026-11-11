@@ -28,7 +28,7 @@ def test_config_shape_matches_picoclaw_v3():
     assert c["model_list"] == [{"model_name": "default", "model": "deepseek/deepseek-chat", "api_keys": ["sk-test"]}]
     tg = c["channel_list"]["telegram"]
     assert tg["enabled"] is True and tg["type"] == "telegram"
-    assert tg["allow_from"] == ["12345", "someuser"]
+    assert tg["allow_from"] == ["12345", "@someuser"]
     assert tg["settings"]["token"] == "1:abc"
     assert c["tools"]["exec"]["enabled"] is False
     assert c["gateway"]["host"] == "0.0.0.0" and c["gateway"]["port"] == 18790
@@ -76,3 +76,13 @@ def test_telegram_getme(monkeypatch, token):
     monkeypatch.setattr(telegram.httpx, "get", lambda url, timeout: httpx.Response(401, json={"ok": False}))
     with pytest.raises(telegram.TelegramError, match="rejected"):
         telegram.get_bot_username(token)
+
+
+def test_allow_from_normalization():
+    from app.services.picoclaw_config import normalize_allow_entry as n
+
+    assert n("123456789") == "123456789"
+    assert n(" alice ") == "@alice"
+    assert n("@alice") == "@alice"
+    assert n("*") == "*"
+    assert n("telegram:123") == "telegram:123"

@@ -119,7 +119,7 @@ def test_create_lifecycle_delete(authed, fake, token):
     a = r.json()
     assert a["api_key_masked"] == "••••cdef"
     assert "sk-1234567890abcdef" not in r.text and token not in r.text
-    assert a["allow_from"] == ["111", "someone"]
+    assert a["allow_from"] == ["111", "@someone"]
 
     a = authed.get(f"/api/agents/{a['id']}").json()
     assert a["status"] == "running"
