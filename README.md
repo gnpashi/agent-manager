@@ -21,6 +21,17 @@ git clone https://github.com/gnpashi/agent-manager.git && cd agent-manager
 
 To edit `.env` by hand instead, start from `.env.example`.
 
+### Tailscale-only access
+
+Choose option 1 in `setup.sh`. The app is published on `127.0.0.1:8000` only, Caddy is not started, and `tailscale serve` provides HTTPS at `https://<server>.<tailnet>.ts.net`. No ports are opened to the internet. This needs **MagicDNS** and **HTTPS Certificates** enabled in the Tailscale admin console (DNS page).
+
+To do it by hand:
+
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tailscale.yml --env-file .env up -d app
+sudo tailscale serve --bg 8000
+```
+
 Open `https://<SITE_ADDRESS>` and sign in.
 
 ### Creating an agent

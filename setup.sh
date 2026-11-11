@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 COMPOSE=(docker compose -f deploy/docker-compose.yml --env-file .env)
+TS_COMPOSE=(docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tailscale.yml --env-file .env)
 
 if ! docker info >/dev/null 2>&1; then
   echo "Cannot talk to Docker. Run: sudo usermod -aG docker \$USER && newgrp docker   (or run this script with sudo)"
@@ -17,16 +18,28 @@ if [ -f .env ] && grep -q '^ADMIN_PASSWORD_HASH=.\$argon2' .env; then
   cp .env ".env.backup.$(date +%s)"
 fi
 
-# --- site address ---
-ip=$(curl -fsS -4 --max-time 5 https://api.ipify.org || true)
-default_site=""
-[ -n "$ip" ] && default_site="${ip//./-}.sslip.io"
+# --- access mode ---
 echo
-echo "Website address. Press Enter for the free address based on your server IP,"
-echo "or type your own domain (its DNS must already point to this server)."
-read -rp "Address [${default_site}]: " site
-site=${site:-$default_site}
-[ -n "$site" ] || { echo "No address given"; exit 1; }
+echo "How will you reach the website?"
+echo "  1) Tailscale only (private, no open ports needed)"
+echo "  2) Public internet with HTTPS (needs ports 80 and 443 open)"
+read -rp "Choose [1]: " mode
+mode=${mode:-1}
+
+if [ "$mode" = "1" ]; then
+  command -v tailscale >/dev/null || { echo "tailscale is not installed on this server"; exit 1; }
+  site="tailscale"
+else
+  ip=$(curl -fsS -4 --max-time 5 https://api.ipify.org || true)
+  default_site=""
+  [ -n "$ip" ] && default_site="${ip//./-}.sslip.io"
+  echo
+  echo "Website address. Press Enter for the free address based on your server IP,"
+  echo "or type your own domain (its DNS must already point to this server)."
+  read -rp "Address [${default_site}]: " site
+  site=${site:-$default_site}
+  [ -n "$site" ] || { echo "No address given"; exit 1; }
+fi
 
 # --- admin password ---
 while true; do
@@ -76,10 +89,25 @@ EOF
 chmod 600 .env
 
 echo "Starting..."
-"${COMPOSE[@]}" up -d
-
-echo
-echo "Done. Open:  https://${site}"
-echo "Username:    admin"
-echo "(The HTTPS certificate can take up to a minute the first time. Ports 80 and 443 must be open.)"
-echo "Logs:        docker compose -f deploy/docker-compose.yml logs -f"
+if [ "$mode" = "1" ]; then
+  "${COMPOSE[@]}" stop caddy >/dev/null 2>&1 || true
+  "${TS_COMPOSE[@]}" up -d app
+  SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
+  if ! $SUDO tailscale serve --bg 8000; then
+    echo
+    echo "tailscale serve failed. In the Tailscale admin console (DNS page) enable"
+    echo "MagicDNS and HTTPS Certificates, then run:  sudo tailscale serve --bg 8000"
+    exit 1
+  fi
+  echo
+  echo "Done. Open the https://....ts.net address below from any device on your tailnet:"
+  $SUDO tailscale serve status || true
+  echo "Username: admin"
+else
+  "${COMPOSE[@]}" up -d
+  echo
+  echo "Done. Open:  https://${site}"
+  echo "Username:    admin"
+  echo "(The HTTPS certificate can take up to a minute the first time. Ports 80 and 443 must be open.)"
+fi
+echo "Logs: docker compose -f deploy/docker-compose.yml logs -f app"
