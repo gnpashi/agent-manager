@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,8 +34,19 @@ class Settings(BaseSettings):
     telegram_api_base: str = "https://api.telegram.org"
     validate_telegram: bool = True
 
+    # Serve the whole site under a sub-path, e.g. "/manager". Empty = site root.
+    base_path: str = ""
+
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
+
+    @field_validator("base_path")
+    @classmethod
+    def _norm_base(cls, v: str) -> str:
+        v = v.strip().strip("/")
+        if v and not all(c.isalnum() or c in "-_/" for c in v):
+            raise ValueError("BASE_PATH may only contain letters, digits, '-', '_' and '/'")
+        return f"/{v}" if v else ""
 
 
 @lru_cache

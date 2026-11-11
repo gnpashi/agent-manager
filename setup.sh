@@ -41,6 +41,11 @@ else
   [ -n "$site" ] || { echo "No address given"; exit 1; }
 fi
 
+# --- sub-path ---
+read -rp "Path to serve the site under [/manager] (type / for the root): " base
+base=${base:-/manager}
+base="/${base#/}"; base="${base%/}"
+
 # --- admin password ---
 while true; do
   read -rsp "Choose an admin password (min 10 chars): " pw; echo
@@ -73,6 +78,7 @@ fernet=$(sed -n 3p <<<"$secrets")
 
 cat > .env <<EOF
 SITE_ADDRESS=${site}
+BASE_PATH=${base}
 
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD_HASH='${hash}'
@@ -93,20 +99,21 @@ if [ "$mode" = "1" ]; then
   "${COMPOSE[@]}" stop caddy >/dev/null 2>&1 || true
   "${TS_COMPOSE[@]}" up -d app
   SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
-  if ! $SUDO tailscale serve --bg 8000; then
+  serve_args=(--bg); [ -n "$base" ] && serve_args+=(--set-path "$base")
+  if ! $SUDO tailscale serve "${serve_args[@]}" 8000; then
     echo
     echo "tailscale serve failed. In the Tailscale admin console (DNS page) enable"
-    echo "MagicDNS and HTTPS Certificates, then run:  sudo tailscale serve --bg 8000"
+    echo "MagicDNS and HTTPS Certificates, then run:  sudo tailscale serve ${serve_args[*]} 8000"
     exit 1
   fi
   echo
-  echo "Done. Open the https://....ts.net address below from any device on your tailnet:"
+  echo "Done. Open https://<this-server>.<tailnet>.ts.net${base}/ from any device on your tailnet:"
   $SUDO tailscale serve status || true
   echo "Username: admin"
 else
   "${COMPOSE[@]}" up -d
   echo
-  echo "Done. Open:  https://${site}"
+  echo "Done. Open:  https://${site}${base}/"
   echo "Username:    admin"
   echo "(The HTTPS certificate can take up to a minute the first time. Ports 80 and 443 must be open.)"
 fi

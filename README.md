@@ -29,8 +29,12 @@ To do it by hand:
 
 ```bash
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tailscale.yml --env-file .env up -d app
-sudo tailscale serve --bg 8000
+sudo tailscale serve --bg --set-path /manager 8000
 ```
+
+### Sub-path
+
+`BASE_PATH=/manager` in `.env` serves the whole site (UI, API, live logs) under `/manager/`. Leave it empty to serve at the root. The app also accepts requests whose prefix was already stripped by a proxy, so it works behind both kinds of reverse proxy.
 
 Open `https://<SITE_ADDRESS>` and sign in.
 

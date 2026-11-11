@@ -40,6 +40,9 @@ export type Stats = {
   container: { status: string; health: string | null; started_at: string; restart_count: number } | null;
 };
 
+// Set by the backend in index.html when served under a sub-path, e.g. "/manager".
+export const BASE: string = (window as unknown as { __BASE__?: string }).__BASE__ ?? "";
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -47,7 +50,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${BASE}/api${path}`, {
     method,
     credentials: "same-origin",
     headers: {

@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Agent, AgentEvent, Meta, Stats, api, fmtBytes, fmtTime } from "../api";
+import { Agent, AgentEvent, BASE, Meta, Stats, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
 
 export default function AgentPage() {
@@ -80,7 +80,7 @@ export default function AgentPage() {
             <button className="btn" disabled={busy || transitional} onClick={() => power("restart")}>
               Restart
             </button>
-            <a className={`btn ${transitional ? "disabled" : ""}`} href={`/api/agents/${agent.id}/export`}>
+            <a className={`btn ${transitional ? "disabled" : ""}`} href={`${BASE}/api/agents/${agent.id}/export`}>
               Download data
             </a>
             <button className="btn danger-ghost" disabled={agent.status === "creating"} onClick={() => setDeleting(true)}>
@@ -176,7 +176,7 @@ function Logs({ agentId, running }: { agentId: string; running: boolean }) {
     if (!running) api.logs(agentId).then((r) => !cancelled && setText(r.logs));
     if (running) {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/api/agents/${agentId}/logs/stream`);
+      ws = new WebSocket(`${proto}://${location.host}${BASE}/api/agents/${agentId}/logs/stream`);
       ws.onopen = () => setLive(true);
       ws.onmessage = (m) => setText((t) => (t + m.data).slice(-200_000));
       ws.onclose = () => setLive(false);

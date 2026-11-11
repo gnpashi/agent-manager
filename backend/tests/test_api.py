@@ -170,3 +170,24 @@ def test_reconcile_marks_crashed(authed, fake, token):
         db.close()
     a = authed.get(f"/api/agents/{a['id']}").json()
     assert a["status"] == "error" and "exited" in a["status_detail"]
+
+
+def test_base_path(fake, tmp_path, monkeypatch):
+    from app.settings import get_settings
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)")
+    (tmp_path / "index.html").write_text('<html><head><script src="./assets/app.js"></script></head></html>')
+    monkeypatch.setattr(get_settings(), "base_path", "/manager")
+    monkeypatch.setattr(get_settings(), "frontend_dist", str(tmp_path))
+    with TestClient(create_app()) as c:
+        r = c.get("/manager", follow_redirects=False)
+        assert r.status_code == 308 and r.headers["location"] == "/manager/"
+        html = c.get("/manager/agents/abc").text
+        assert '<base href="/manager/" />' in html and 'window.__BASE__ = "/manager"' in html
+        assert c.get("/manager/assets/app.js").text == "console.log(1)"
+        r = c.post("/manager/api/login", json={"username": "admin", "password": "correct-horse-battery"})
+        assert r.status_code == 200
+        assert c.get("/manager/api/me").json() == {"user": "admin"}
+        # Also works when a proxy (e.g. tailscale serve --set-path) strips the prefix.
+        assert c.get("/api/me").json() == {"user": "admin"}
