@@ -1,155 +1,179 @@
-# Agent Manager — תוכנית פיתוח
+# Agent Manager — Development Plan
 
-אתר שרץ על שרת ומאפשר ליצור, לנהל ולמחוק סוכני **PicoClaw**, כשכל סוכן רץ בקונטיינר Docker נפרד.
+A web app, running on a single server, that lets an admin create, manage and delete **PicoClaw** agents. Each agent runs in its own Docker container.
 
----
+## 0. Decisions
 
-## 1. רקע: PicoClaw בקצרה
-
-- עוזר AI קל משקל של Sipeed, כתוב ב-Go, בינארי יחיד (~10–20MB RAM, עולה בפחות משנייה).
-- אימג' רשמי: `docker.io/sipeed/picoclaw:latest` (יש גם `:launcher` עם WebUI על פורט 18800).
-- כל המצב של הסוכן נמצא ב-`/root/.picoclaw` בתוך הקונטיינר:
-  - `config.json` – מודלים (`model_list`), ערוצים (`channel_list`: Telegram, Discord, Slack...), הגדרות `gateway`.
-  - `.security.yml` – מפתחות API (בגרסאות החדשות).
-  - `workspace/` – זיכרון, קבצים, skills.
-- מצב הרצה לשרת: `picoclaw gateway` – מאזין ב-`gateway.port` (ברירת מחדל 18790), וצריך `PICOCLAW_GATEWAY_HOST=0.0.0.0` כדי שיהיה נגיש מחוץ לקונטיינר.
-- אין endpoint רשמי של health → נשתמש בסטטוס הקונטיינר + בדיקת TCP לפורט.
-- הפרויקט עדיין לפני v1.0 – פורמט הקונפיג משתנה (יש `picoclaw migrate`), לכן נקבע גרסת אימג' (tag) ולא `latest`.
-
-**מסקנה:** "סוכן" אצלנו = קונטיינר `picoclaw gateway` + volume ייעודי עם `config.json` שאנחנו מייצרים.
+| Topic | Decision |
+|---|---|
+| Users | Single admin only (no registration, no multi-tenancy) |
+| Channels | Telegram only (for now) |
+| API keys | Separate LLM API key per agent |
+| Scale | ~10 concurrent agents |
+| Language | English UI, no RTL/i18n |
 
 ---
 
-## 2. ארכיטקטורה
+## 1. PicoClaw background
+
+- Lightweight Go AI assistant by Sipeed. Single binary, ~10–20 MB RAM, boots in under 1s.
+- Official image: `docker.io/sipeed/picoclaw:<tag>`.
+- All agent state lives in `/root/.picoclaw` inside the container:
+  - `config.json`: models (`model_list`), channels (`channel_list`), `gateway` settings.
+  - `.security.yml`: API keys and tokens (newer config versions).
+  - `workspace/`: memory, files, skills.
+- Server mode: `picoclaw gateway`. It needs `PICOCLAW_GATEWAY_HOST=0.0.0.0` to listen outside the container (port 18790).
+- There is no documented health endpoint. Health is checked from the container state plus a TCP check on 18790.
+- PicoClaw is pre-v1.0 and its config format changes (there is a `picoclaw migrate` command). **Pin an image tag**, never use `latest`.
+
+**An "agent" = one `picoclaw gateway` container + one dedicated volume holding a generated `config.json` / `.security.yml`.**
+
+### What Telegram-only buys us
+- Telegram uses long polling. Agent containers need **no inbound ports and no public URLs**: no port publishing and no per-agent webhook routing.
+- Each agent needs its **own bot token**. Two agents polling the same token conflict (Telegram returns 409). The app enforces token uniqueness.
+- The bot token is validated at creation time via `https://api.telegram.org/bot<token>/getMe`, which also shows the bot's `@username` in the UI.
+
+---
+
+## 2. Architecture
 
 ```
- דפדפן ──HTTPS──► Caddy (reverse proxy, TLS)
-                     │
-                     ├──► Frontend (React, קבצים סטטיים)
-                     └──► Backend API (FastAPI)
-                              │  SQLite (משתמשים, סוכנים, אירועים)
-                              │
-                              └──► docker-socket-proxy ──► Docker Engine
-                                                             │
-                                  ┌──────────────┬───────────┴───┐
-                                  ▼              ▼               ▼
-                             agent-<id1>    agent-<id2>  ...  (sipeed/picoclaw:<tag>)
-                             vol: agent-<id1>-data
+ Browser ──HTTPS──► Caddy (TLS)
+                      ├──► Frontend (React static build)
+                      └──► Backend API (FastAPI) ── SQLite
+                                 │
+                                 └──► docker-socket-proxy ──► Docker Engine
+                                                                │
+                                          agent-<id> containers (sipeed/picoclaw:<pinned>)
+                                          on network "agents-net" (egress only)
 ```
 
-### בחירת טכנולוגיות (המלצה)
-| רכיב | בחירה | למה |
+| Component | Choice | Why |
 |---|---|---|
-| Backend | Python 3.12 + FastAPI + `docker` SDK | פשוט, async, SDK רשמי ובשל ל-Docker |
-| DB | SQLite (SQLAlchemy + Alembic) | מספיק לשרת יחיד, אפשר לעבור ל-Postgres בהמשך |
-| Frontend | React + Vite + TypeScript + Tailwind | מהיר לפיתוח |
-| לוגים בזמן אמת | WebSocket / SSE מה-backend | הזרמת `docker logs -f` לדפדפן |
-| Reverse proxy | Caddy | TLS אוטומטי |
-| גישה ל-Docker | `tecnativa/docker-socket-proxy` | לא לחשוף את `docker.sock` ישירות ל-backend |
-| פריסה | docker-compose אחד לכל המערכת | |
+| Backend | Python 3.12, FastAPI, `docker` SDK | Simple, async, mature Docker SDK |
+| DB | SQLite (SQLAlchemy + Alembic) | One server, ~10 agents |
+| Frontend | React + Vite + TypeScript + Tailwind | Fast to build |
+| Live logs | WebSocket from the backend | Streams `docker logs -f` |
+| Reverse proxy | Caddy | Automatic TLS |
+| Docker access | `tecnativa/docker-socket-proxy` | Don't hand `docker.sock` to the web app |
+| Deploy | One `docker-compose.yml` | |
+
+**Server sizing for ~10 agents:** 2 vCPU / 2–4 GB RAM is plenty. Agents get a 128 MB cap each (~1.3 GB worst case); the manager stack uses about 300 MB.
 
 ---
 
-## 3. מודל נתונים
+## 3. Data model
 
-**users**: `id, email, password_hash, role (admin/user), created_at`
+**agents**
+`id (uuid), name, description, status (creating|running|stopped|error|deleting), image_tag, container_id, volume_name, provider, model, telegram_bot_username, telegram_allow_from (json list of user IDs), mem_limit, cpu_limit, created_at, updated_at`
 
-**agents**:
-`id (uuid), owner_id, name, status (creating/running/stopped/error/deleting), image_tag, container_id, volume_name, model_name, provider, channels (json), cpu_limit, mem_limit, created_at, updated_at`
+**agent_secrets**
+`agent_id, kind (llm_api_key|telegram_token), value_encrypted`
+Encrypted with Fernet. The key comes from the server env (`SECRETS_KEY`). `telegram_token` gets a uniqueness check via a hash column.
 
-**secrets**: `agent_id, key, value_encrypted` (מוצפן עם Fernet, מפתח מ-env של השרת)
+**events** (audit log)
+`id, agent_id, action, details, created_at`
 
-**events** (audit): `id, agent_id, user_id, action, details, created_at`
+No users table. The admin login comes from env: `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` (argon2).
 
 ---
 
-## 4. מחזור חיים של סוכן
+## 4. Agent lifecycle
 
-### יצירה (`POST /api/agents`)
-1. ולידציה של הקלט (שם, ספק מודל, מפתח API, ערוצים + טוקנים, `allow_from`).
-2. רשומה ב-DB עם `status=creating`.
-3. יצירת volume: `agent-<id>-data`.
-4. רינדור `config.json` (ו-`.security.yml`) מתבנית Jinja2 לפי הגרסה המקובעת של PicoClaw, וכתיבתם ל-volume (דרך קונטיינר עזר קצר או `put_archive`).
-5. יצירת קונטיינר:
-   - image: `sipeed/picoclaw:<pinned-tag>`
-   - command: `picoclaw gateway`
-   - env: `PICOCLAW_GATEWAY_HOST=0.0.0.0`, `PICOCLAW_LOG_LEVEL=info`
-   - mount: `agent-<id>-data:/root/.picoclaw`
-   - labels: `agent-manager=true`, `agent-manager.id=<id>`, `agent-manager.owner=<owner>`
-   - limits: `mem_limit=128m`, `nano_cpus=0.5`, `pids_limit=256`
+### Create: `POST /api/agents`
+Input: name, provider + model, LLM API key, Telegram bot token, `allow_from` (Telegram user IDs), optional resource limits.
+
+1. Validate input. Call Telegram `getMe` and reject the request if the token is invalid or already used by another agent.
+2. Insert a DB row with `status=creating`. Store the encrypted secrets.
+3. Create the volume `agent-<id>-data`.
+4. Render `config.json` and `.security.yml` from Jinja2 templates matched to the pinned PicoClaw version:
+   - `model_list` with a single entry for the chosen provider/model and its API key.
+   - `channel_list` with Telegram enabled, the token and `allow_from`.
+   - `restrict_to_workspace: true`, `exec` tool **disabled** by default.
+5. Write both files into the volume with `put_archive` on a short-lived helper container.
+6. Create the container:
+   - image `sipeed/picoclaw:<pinned-tag>`, command `picoclaw gateway`
+   - env `PICOCLAW_GATEWAY_HOST=0.0.0.0`, `PICOCLAW_LOG_LEVEL=info`
+   - mount `agent-<id>-data:/root/.picoclaw`
+   - labels `agent-manager=true`, `agent-manager.id=<id>`
+   - `mem_limit=128m`, `nano_cpus=0.5e9`, `pids_limit=256`
    - `restart_policy=unless-stopped`
-   - רשת: `agents-net` ייעודית (יציאה לאינטרנט כן, גישה לרשת הפנימית של המערכת לא)
-   - אבטחה: `cap_drop=ALL`, `no-new-privileges`, ללא `privileged`
-6. הפעלה, המתנה לבדיקת בריאות (קונטיינר running + פורט 18790 פתוח) → `status=running`, אחרת `error` + שמירת לוגים אחרונים.
+   - network `agents-net` (internet egress, no access to the manager stack), no published ports
+   - `cap_drop=["ALL"]`, `security_opt=["no-new-privileges"]`
+7. Start the container and wait up to 30s for a healthy state (running + port 18790 open). On success set `status=running`. On failure set `status=error` and save the last log lines.
 
-### פעולות נוספות
-- `POST /api/agents/{id}/stop` / `start` / `restart`
-- `PATCH /api/agents/{id}` – עדכון קונפיג → כתיבה מחדש ל-volume + restart
-- `GET /api/agents/{id}/logs?tail=200` ו-`WS /api/agents/{id}/logs/stream`
-- `GET /api/agents/{id}/stats` – CPU/RAM מ-`container.stats()`
-- (אופציונלי) `POST /api/agents/{id}/message` – הרצת `picoclaw agent -m "..."` דרך `exec` לבדיקה מהירה מהאתר
+### Other operations
+- `POST /api/agents/{id}/start|stop|restart`
+- `PATCH /api/agents/{id}`: edit model, keys or `allow_from`. Re-renders the config and restarts.
+- `GET /api/agents/{id}/logs?tail=200` and `WS /api/agents/{id}/logs/stream`
+- `GET /api/agents/{id}/stats`: CPU and memory from `container.stats(stream=False)`
+- Optional: `POST /api/agents/{id}/test` runs `picoclaw agent -m "ping"` via `exec` as a quick sanity check.
 
-### מחיקה (`DELETE /api/agents/{id}`)
-1. `status=deleting`
-2. stop (timeout 10s) → remove container
-3. מחיקת volume (או אופציה "שמור נתונים" → גיבוי ל-tar לפני מחיקה)
-4. מחיקת secrets, רשומת event, הסרה מה-DB
+### Delete: `DELETE /api/agents/{id}`
+1. Set `status=deleting`.
+2. Stop the container (10s timeout) and remove it.
+3. Remove the volume. Optional "export first" downloads the volume as a `.tar.gz`.
+4. Delete the secrets, record an event, delete the row.
 
-### Reconciliation
-משימת רקע כל 30 שניות: משווה בין ה-DB לבין קונטיינרים עם label `agent-manager=true` – מעדכנת סטטוסים, מסמנת קונטיינרים יתומים, ומתקנת רשומות "תקועות" ב-creating/deleting.
-
----
-
-## 5. ממשק משתמש
-
-- **התחברות** (JWT ב-cookie httpOnly).
-- **דשבורד**: טבלת סוכנים – שם, סטטוס (צבע), מודל, ערוצים, RAM/CPU, זמן ריצה, כפתורי Start/Stop/Restart/Delete.
-- **אשף "סוכן חדש"**:
-  1. שם + תיאור
-  2. ספק מודל (OpenAI / Anthropic / DeepSeek / Ollama / OpenRouter...) + מודל + API key
-  3. ערוצים (Telegram / Discord / Slack...) + טוקן + `allow_from`
-  4. משאבים (RAM/CPU) ו-skills
-  5. סיכום → יצירה, עם התקדמות חיה
-- **דף סוכן**: פרטים, עריכת קונפיג (טופס + מצב JSON מתקדם), לוגים חיים, גרפי משאבים, היסטוריית אירועים.
-- **מחיקה**: דיאלוג אישור שבו מקלידים את שם הסוכן.
-- תמיכה ב-RTL/עברית.
+### Reconciler (background task, every 30s)
+- Compares DB rows with containers labelled `agent-manager=true`.
+- Updates statuses (for example, a crashed container becomes `error`).
+- Flags orphan containers and volumes.
+- Retries or cleans up rows stuck in `creating` or `deleting`.
 
 ---
 
-## 6. אבטחה
+## 5. UI (English)
 
-- אין חשיפה של `docker.sock` ישירות – רק דרך socket-proxy עם הרשאות מינימליות (containers, volumes, networks, exec; בלי images build/swarm).
-- ה-backend מטפל רק בקונטיינרים עם label `agent-manager=true` ובבעלות המשתמש המחובר.
-- סודות מוצפנים ב-DB, לא נכתבים ללוגים, ומוצגים ממוסכים ב-UI.
-- הקונטיינרים של הסוכנים: `cap_drop ALL`, `no-new-privileges`, מגבלות משאבים, `restrict_to_workspace: true`, רשת מבודדת.
-- שקול לכבות את כלי ה-`exec` של PicoClaw כברירת מחדל (הוא מריץ פקודות shell בתוך הקונטיינר).
-- הגבלת מספר סוכנים למשתמש (quota), rate limiting על ה-API.
-- HTTPS בלבד, CSRF protection, סיסמאות ב-argon2.
+- **Login**: username/password. Session in an httpOnly, Secure, SameSite=Strict cookie.
+- **Dashboard**: agents table with name, status badge, `@bot_username`, model, memory/CPU, uptime and Start / Stop / Restart / Delete actions.
+- **New agent form** (one page):
+  1. Name and description
+  2. Provider (OpenAI / Anthropic / DeepSeek / OpenRouter / Ollama…), model, API key
+  3. Telegram bot token (validated live, shows `@username`) and allowed Telegram user IDs
+  4. Advanced (collapsed): memory/CPU limits, enable the `exec` tool
+  5. Create, with live progress
+- **Agent page**: details, edit form, live logs, resource usage, event history.
+- **Delete**: confirmation dialog in which the admin types the agent name, plus an "export data first" checkbox.
 
 ---
 
-## 7. מבנה הריפו
+## 6. Security
+
+- The backend reaches Docker only through the socket proxy, with minimal permissions (containers, volumes, networks, exec; no build, swarm or images-delete).
+- The backend only operates on containers labelled `agent-manager=true`.
+- Secrets are encrypted at rest, never logged, and masked in the UI (last 4 characters only).
+- Agent containers run with dropped capabilities, `no-new-privileges`, resource limits, an isolated network and no inbound ports.
+- The `exec` tool is off by default.
+- `allow_from` is required, so a bot only answers the configured Telegram users.
+- HTTPS only, login rate limiting, CSRF protection.
+- A hard cap on agent count (env `MAX_AGENTS`, default 15).
+
+---
+
+## 7. Repo layout
 
 ```
 agent-manager/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py
-│   │   ├── api/            # routes: auth, agents, logs
+│   │   ├── api/                 # auth.py, agents.py, logs.py
 │   │   ├── services/
-│   │   │   ├── docker_service.py   # עטיפה ל-docker SDK
-│   │   │   ├── agent_service.py    # לוגיקת מחזור חיים
-│   │   │   └── config_renderer.py  # יצירת config.json
-│   │   ├── templates/picoclaw/     # תבניות config לפי גרסה
-│   │   ├── models/  db.py  security.py
+│   │   │   ├── docker_service.py    # thin wrapper over the docker SDK
+│   │   │   ├── agent_service.py     # lifecycle orchestration
+│   │   │   ├── config_renderer.py   # config.json / .security.yml
+│   │   │   └── telegram.py          # getMe validation
+│   │   ├── templates/picoclaw/<version>/
+│   │   ├── models.py  db.py  security.py  settings.py
 │   │   └── workers/reconciler.py
 │   ├── tests/
 │   └── Dockerfile
 ├── frontend/
-│   ├── src/ (pages, components, api client)
+│   ├── src/                     # pages, components, api client
 │   └── Dockerfile
 ├── deploy/
-│   ├── docker-compose.yml   # caddy, backend, frontend, socket-proxy
+│   ├── docker-compose.yml       # caddy, backend, frontend, socket-proxy
 │   └── Caddyfile
 ├── .env.example
 └── README.md
@@ -157,38 +181,33 @@ agent-manager/
 
 ---
 
-## 8. שלבי עבודה (Milestones)
+## 8. Milestones
 
-| # | שלב | תוצרים | הערכה |
+| # | Milestone | Deliverables | Estimate |
 |---|---|---|---|
-| 0 | מחקר/POC | הרצה ידנית של `picoclaw gateway` בדוקר עם config מינימלי ובוט טלגרם; קיבוע גרסת אימג'; תיעוד פורמט הקונפיג | 1–2 ימים |
-| 1 | שלד Backend | FastAPI, DB, migrations, `DockerService` (create/start/stop/remove/logs), טסטים | 2–3 ימים |
-| 2 | מחזור חיים מלא | יצירה עם config renderer, מחיקה כולל volume, reconciler, health check | 2–3 ימים |
-| 3 | אימות והרשאות | משתמשים, JWT, בעלות על סוכנים, הצפנת סודות | 1–2 ימים |
-| 4 | Frontend | דשבורד, אשף יצירה, דף סוכן, מחיקה | 3–4 ימים |
-| 5 | לוגים ומדדים | WebSocket logs, stats | 1–2 ימים |
-| 6 | פריסה | docker-compose לפרודקשן, Caddy + TLS, socket-proxy, גיבויים | 1–2 ימים |
-| 7 | הקשחה | quotas, rate limit, audit log, טסטי E2E (Playwright) | 2 ימים |
+| 0 | POC | Run `picoclaw gateway` in Docker by hand with a minimal config and a Telegram bot; pin the image tag; capture a known-good config template | 1 day |
+| 1 | Backend skeleton | FastAPI, settings, DB and migrations, `DockerService` (create/start/stop/remove/logs), unit tests | 2 days |
+| 2 | Full lifecycle | Config renderer, Telegram validation, create/delete including volume, health check, reconciler | 2–3 days |
+| 3 | Admin auth and secrets | Env-based admin login, sessions, Fernet encryption | 1 day |
+| 4 | Frontend | Login, dashboard, new-agent form, agent page, delete flow | 3 days |
+| 5 | Logs and stats | WebSocket log streaming, stats | 1 day |
+| 6 | Deployment | Production compose, Caddy + TLS, socket proxy, backup of SQLite and volumes | 1 day |
+| 7 | Hardening | Rate limiting, audit log view, Playwright E2E | 1–2 days |
 
-**MVP** = שלבים 0–2 + UI בסיסי (רשימה, יצירה, מחיקה) — בערך שבוע עבודה.
-
----
-
-## 9. בדיקות
-
-- Unit: config renderer (snapshot מול config.example.json של הגרסה המקובעת), ולידציות.
-- Integration: מול Docker אמיתי (ב-CI עם Docker-in-Docker) – יצירה → running → מחיקה → אין שאריות (קונטיינר/volume).
-- E2E: Playwright על הזרימה המלאה באתר.
+**MVP** = milestones 0–3 plus a basic UI (list / create / delete), about one week.
 
 ---
 
-## 10. סיכונים ושאלות פתוחות
+## 9. Testing
 
-- **שינויי פורמט ב-PicoClaw** (לפני v1.0) → קיבוע tag, תבניות לפי גרסה, ושימוש ב-`picoclaw migrate` בשדרוג.
-- **Webhooks**: ערוצים מבוססי webhook (למשל LINE/WeCom) צריכים URL ציבורי לכל סוכן → ניתוב ב-Caddy לפי path/subdomain (`/hooks/<agent-id>` → קונטיינר:18790). Telegram/Discord עובדים ב-polling/WebSocket ולא צריכים את זה – כדאי להתחיל רק איתם.
-- **WebUI של PicoClaw** (`:launcher`, פורט 18800) – האם לחשוף גם אותו לכל סוכן דרך proxy, או להסתפק בממשק שלנו?
-- **שאלות להחלטה**:
-  1. משתמש יחיד (אדמין) או רב-משתמשים?
-  2. אילו ערוצים חובה ב-MVP (טלגרם בלבד?)
-  3. מפתחות API – לכל סוכן בנפרד, או מפתח משותף ברמת השרת?
-  4. כמה סוכנים צפויים במקביל ומה גודל השרת?
+- **Unit**: config renderer (snapshot tests against the pinned version's example config), validation, encryption.
+- **Integration** against a real Docker daemon: create → running → delete → assert no leftover container or volume.
+- **E2E**: Playwright through login → create → see running → delete.
+
+---
+
+## 10. Risks
+
+- **PicoClaw config changes before v1.0.** Mitigation: pin the tag, keep templates per version, and run `picoclaw migrate` on upgrade.
+- **Shared bot tokens.** Mitigation: uniqueness check plus `getMe` validation.
+- **LLM cost.** Each agent uses its own key, so spend is per-key. A later option is to show token usage if PicoClaw exposes it.
