@@ -110,6 +110,7 @@ fernet=$(sed -n 3p <<<"$secrets")
 cat > .env <<EOF
 SITE_ADDRESS=${site}
 BASE_PATH=${base}
+ACCESS_MODE=$([ "$mode" = "1" ] && echo tailscale || echo public)
 
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD_HASH='${hash}'
