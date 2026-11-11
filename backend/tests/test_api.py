@@ -14,9 +14,15 @@ class FakeDocker:
         self.containers: dict[str, dict] = {}
         self.volumes: set[str] = set()
         self.files: dict[str, dict] = {}
+        self.volume_files: dict[str, dict[str, bytes]] = {}  # volume -> path -> data
+        self.pulled: list[str] = []
+        self.n = 0
 
     def ensure_network(self): ...
-    def ensure_image(self, image): ...
+    def ensure_image(self, image):
+        if "missing" in image:
+            raise RuntimeError("manifest unknown")
+        self.pulled.append(image)
 
     def create_volume(self, name, agent_id):
         self.volumes.add(name)
@@ -27,10 +33,21 @@ class FakeDocker:
     def run_onboard(self, *a):
         return "ok"
 
-    def create_agent_container(self, *, agent_id, name, **kw):
-        cid = f"cid-{name}"
-        self.containers[cid] = {"status": "created", "agent_id": agent_id}
+    def create_agent_container(self, *, agent_id, name, image, volume, **kw):
+        self.n += 1
+        cid = f"cid-{name}" if self.n == 1 else f"cid-{name}-{self.n}"
+        self.containers[cid] = {"status": "created", "agent_id": agent_id, "image": image, "volume": volume}
+        self.volume_files.setdefault(volume, {"workspace/SOUL.md": b"default soul"})
         return cid
+
+    def _vol(self, cid):
+        return self.volume_files[self.containers[cid]["volume"]]
+
+    def read_file(self, cid, path):
+        return self._vol(cid).get(path.removeprefix("/root/.picoclaw/"))
+
+    def write_file(self, cid, path, data):
+        self._vol(cid)[path.removeprefix("/root/.picoclaw/")] = data
 
     def write_files(self, cid, files):
         self.files[cid] = files
@@ -49,7 +66,11 @@ class FakeDocker:
         self.containers.pop(cid, None)
 
     def wait_healthy(self, cid, timeout):
-        return self.containers[cid]["status"] == "running", "running/healthy"
+        c = self.containers[cid]
+        if "broken" in c["image"]:
+            c["status"] = "exited"
+            return False, "exited/None"
+        return c["status"] == "running", "running/healthy"
 
     def inspect(self, cid):
         c = self.containers.get(cid)
@@ -191,3 +212,124 @@ def test_base_path(fake, tmp_path, monkeypatch):
         assert c.get("/manager/api/me").json() == {"user": "admin"}
         # Also works when a proxy (e.g. tailscale serve --set-path) strips the prefix.
         assert c.get("/api/me").json() == {"user": "admin"}
+
+
+def _create(authed, token, name="bot-one"):
+    r = authed.post("/api/agents", json=_body(token, name=name), headers=H)
+    assert r.status_code == 202, r.text
+    return r.json()["id"]
+
+
+def test_persona_read_write(authed, fake, token):
+    aid = _create(authed, token)
+    files = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    assert set(files) == {"AGENT.md", "SOUL.md", "USER.md", "HEARTBEAT.md", "memory/MEMORY.md"}
+    assert files["SOUL.md"]["exists"] and files["SOUL.md"]["content"] == "default soul"
+    assert not files["AGENT.md"]["exists"]
+
+    r = authed.put(f"/api/agents/{aid}/persona/AGENT.md", json={"content": "You are a support bot.\r\n"}, headers=H)
+    assert r.status_code == 200
+    r = authed.put(f"/api/agents/{aid}/persona/memory/MEMORY.md", json={"content": "likes tea"}, headers=H)
+    assert r.status_code == 200
+    files = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    assert files["AGENT.md"]["content"] == "You are a support bot.\n"
+    assert files["memory/MEMORY.md"]["content"] == "likes tea"
+    # Only whitelisted files, no path tricks.
+    assert authed.put(f"/api/agents/{aid}/persona/config.json", json={"content": "x"}, headers=H).status_code == 404
+    assert authed.put(f"/api/agents/{aid}/persona/../config.json", json={"content": "x"}, headers=H).status_code in (404, 405)
+    big = "x" * (300 * 1024)
+    assert authed.put(f"/api/agents/{aid}/persona/SOUL.md", json={"content": big}, headers=H).status_code == 413
+
+
+def test_upgrade_keeps_volume(authed, fake, token):
+    aid = _create(authed, token)
+    authed.put(f"/api/agents/{aid}/persona/AGENT.md", json={"content": "keep me"}, headers=H)
+    r = authed.post(f"/api/agents/{aid}/upgrade", json={"image": "ghcr.io/sipeed/picoclaw:v9.9.9"}, headers=H)
+    assert r.status_code == 202
+    a = authed.get(f"/api/agents/{aid}").json()
+    assert a["status"] == "running" and a["image"] == "ghcr.io/sipeed/picoclaw:v9.9.9"
+    assert list(fake.containers) == ["cid-bot-one-2"]  # old container replaced
+    assert fake.containers["cid-bot-one-2"]["image"] == "ghcr.io/sipeed/picoclaw:v9.9.9"
+    persona = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    assert persona["AGENT.md"]["content"] == "keep me"
+    assert "config.json" in fake.files["cid-bot-one-2"]
+    assert any(e["action"] == "upgraded" for e in authed.get(f"/api/events?agent_id={aid}").json())
+
+
+def test_upgrade_rolls_back(authed, fake, token, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.services.agent_service.notify", lambda db, text: sent.append(text))
+    aid = _create(authed, token)
+    old = authed.get(f"/api/agents/{aid}").json()["image"]
+    authed.post(f"/api/agents/{aid}/upgrade", json={"image": "example.com/picoclaw:broken"}, headers=H)
+    a = authed.get(f"/api/agents/{aid}").json()
+    assert a["status"] == "running" and a["image"] == old
+    assert "rolled back" in a["status_detail"]
+    assert len(fake.containers) == 1 and next(iter(fake.containers.values()))["image"] == old
+    assert len(sent) == 1 and "Rolled back" in sent[0]  # one upgrade alert, no "down" alert
+
+
+def test_upgrade_pull_failure_leaves_agent_running(authed, fake, token):
+    aid = _create(authed, token)
+    authed.post(f"/api/agents/{aid}/upgrade", json={"image": "example.com/missing:1"}, headers=H)
+    a = authed.get(f"/api/agents/{aid}").json()
+    assert a["status"] == "running"
+    assert list(fake.containers) == ["cid-bot-one"]  # untouched
+    assert authed.post(f"/api/agents/{aid}/upgrade", json={"image": "Bad Image!"}, headers=H).status_code == 400
+
+
+def test_alert_settings_and_crash_alerts(authed, fake, token, monkeypatch):
+    from app.db import session_factory
+    from app.services import agent_service, notifier
+    from app.services.agent_service import AgentService
+
+    r = authed.put("/api/settings/alerts", json={"token": token, "chat_id": "42", "enabled": True}, headers=H)
+    assert r.status_code == 200 and r.json()["token_masked"].endswith(token[-4:]) and token not in r.text
+
+    sent = []
+    monkeypatch.setattr(notifier, "send_message", lambda tok, chat, text: sent.append((tok, chat, text)))
+    monkeypatch.setattr(notifier.threading, "Thread", lambda target, **kw: type("T", (), {"start": lambda self: target()})())
+    agent_service._last_down.clear()
+    agent_service._down_open.clear()
+
+    assert authed.post("/api/settings/alerts/test", headers=H).status_code == 200
+    assert sent[-1] == (token, "42", "✅ Agent Manager alerts are working.")
+    sent.clear()
+
+    aid = _create(authed, token)
+
+    def reconcile():
+        db = session_factory()()
+        try:
+            AgentService(db, fake).reconcile()
+        finally:
+            db.close()
+
+    fake.containers["cid-bot-one"]["status"] = "exited"
+    reconcile()
+    reconcile()  # still down: no second alert
+    assert [s[2] for s in sent] == ["⚠️ Agent 'bot-one' is down\nContainer exited, exit code 0"]
+    fake.containers["cid-bot-one"]["status"] = "running"
+    reconcile()
+    assert sent[-1][2] == "✅ Agent 'bot-one' is running again"
+    fake.containers["cid-bot-one"]["status"] = "exited"
+    reconcile()  # within cooldown: suppressed
+    reconcile()
+    assert len(sent) == 2
+    # Once the cooldown is over, the admin learns it is still down.
+    from datetime import timedelta
+
+    agent_service._last_down[aid] -= timedelta(minutes=16)
+    reconcile()
+    assert sent[-1][2] == "⚠️ Agent 'bot-one' is still down\nContainer exited, exit code 0"
+    reconcile()
+    assert len(sent) == 3
+
+    authed.put("/api/settings/alerts", json={"enabled": False}, headers=H)
+    agent_service._last_down.clear()
+    agent_service._down_open.clear()
+    fake.containers["cid-bot-one"]["status"] = "running"
+    reconcile()
+    fake.containers["cid-bot-one"]["status"] = "exited"
+    reconcile()
+    assert len(sent) == 3  # disabled: nothing new

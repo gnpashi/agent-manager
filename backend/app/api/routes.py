@@ -7,9 +7,11 @@ from starlette.websockets import WebSocketDisconnect
 
 from ..auth import require_admin, verify_login, ws_admin
 from ..db import get_db, session_factory
-from ..schemas import AgentCreate, AgentOut, AgentUpdate, EventOut, LoginIn
+from .. import crypto
+from ..schemas import AgentCreate, AgentOut, AgentUpdate, AlertSettingsIn, EventOut, LoginIn, PersonaIn, UpgradeIn
 from ..services.agent_service import AgentError, AgentService
 from ..services.docker_service import DockerService
+from ..services import notifier, releases
 from ..services.log_stream import LogFollower, follow_until_stopped
 from ..services.picoclaw_config import PROVIDERS
 from ..services.telegram import TelegramError
@@ -104,6 +106,36 @@ def update_agent(agent_id: str, body: AgentUpdate, svc: AgentService = Depends(s
     return AgentOut.of(_call(svc.update, agent_id, body.model_dump()))
 
 
+def _upgrade_bg(agent_id: str, image: str) -> None:
+    db = session_factory()()
+    try:
+        AgentService(db, docker_service()).upgrade(agent_id, image)
+    except AgentError:
+        pass  # recorded on the agent / in events
+    finally:
+        db.close()
+
+
+@router.post("/agents/{agent_id}/upgrade", response_model=AgentOut, status_code=202, dependencies=[Depends(require_admin)])
+def upgrade_agent(agent_id: str, body: UpgradeIn, bg: BackgroundTasks, svc: AgentService = Depends(service)):
+    agent, image = _call(svc.check_upgrade, agent_id, body.image)
+    agent.status_detail = f"Upgrade to {image} queued"
+    svc.db.commit()
+    bg.add_task(_upgrade_bg, agent_id, image)
+    return AgentOut.of(agent)
+
+
+@router.get("/agents/{agent_id}/persona", dependencies=[Depends(require_admin)])
+def get_persona(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.read_persona, agent_id)
+
+
+@router.put("/agents/{agent_id}/persona/{name:path}", dependencies=[Depends(require_admin)])
+def put_persona(agent_id: str, name: str, body: PersonaIn, svc: AgentService = Depends(service)):
+    _call(svc.write_persona, agent_id, name, body.content)
+    return {"ok": True}
+
+
 @router.post("/agents/{agent_id}/{action}", response_model=AgentOut, dependencies=[Depends(require_admin)])
 def power(agent_id: str, action: str, svc: AgentService = Depends(service)):
     fn = {"start": svc.start, "stop": svc.stop, "restart": svc.restart}.get(action)
@@ -142,6 +174,65 @@ def agent_stats(agent_id: str, svc: AgentService = Depends(service)):
     stats = svc.docker.stats(agent.container_id) if agent.container_id else None
     info = svc.docker.inspect(agent.container_id) if agent.container_id else None
     return JSONResponse({"stats": stats, "container": info})
+
+
+# ---------- settings: alerts ----------
+@router.get("/settings/alerts", dependencies=[Depends(require_admin)])
+def get_alerts(db: Session = Depends(get_db)):
+    cfg = notifier.get_alert_config(db)
+    return {
+        "enabled": cfg["enabled"],
+        "chat_id": cfg["chat_id"],
+        "token_masked": crypto.mask(cfg["token"]) if cfg["token"] else "",
+    }
+
+
+@router.put("/settings/alerts", dependencies=[Depends(require_admin)])
+def put_alerts(body: AlertSettingsIn, db: Session = Depends(get_db)):
+    if body.token:
+        from ..services.telegram import TelegramError, check_token_format
+
+        try:
+            check_token_format(body.token)
+        except TelegramError as e:
+            raise HTTPException(400, str(e)) from None
+    notifier.save_alert_config(db, token=body.token, chat_id=body.chat_id, enabled=body.enabled)
+    return get_alerts(db)
+
+
+def _alert_token(db: Session, body: AlertSettingsIn | None) -> str:
+    token = (body.token if body and body.token else "") or notifier.get_alert_config(db)["token"]
+    if not token:
+        raise HTTPException(400, "Set the alert bot token first")
+    return token
+
+
+@router.post("/settings/alerts/detect-chat", dependencies=[Depends(require_admin)])
+def detect_chat(body: AlertSettingsIn | None = None, db: Session = Depends(get_db)):
+    try:
+        return notifier.detect_chat_id(_alert_token(db, body))
+    except notifier.AlertError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@router.post("/settings/alerts/test", dependencies=[Depends(require_admin)])
+def test_alert(body: AlertSettingsIn | None = None, db: Session = Depends(get_db)):
+    cfg = notifier.get_alert_config(db)
+    chat = (body.chat_id if body and body.chat_id else "") or cfg["chat_id"]
+    if not chat:
+        raise HTTPException(400, "Set the chat ID first")
+    try:
+        notifier.send_message(_alert_token(db, body), chat, "✅ Agent Manager alerts are working.")
+    except notifier.AlertError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+# ---------- PicoClaw versions ----------
+@router.get("/picoclaw/versions", dependencies=[Depends(require_admin)])
+def picoclaw_versions():
+    s = get_settings()
+    return {"default_image": s.picoclaw_image, "latest": releases.latest_release()}
 
 
 @router.get("/events", response_model=list[EventOut], dependencies=[Depends(require_admin)])

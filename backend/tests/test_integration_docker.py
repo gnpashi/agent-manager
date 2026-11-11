@@ -88,3 +88,56 @@ def test_real_docker_lifecycle(token):
         d.client.containers.get(cid)
     with pytest.raises(docker.errors.NotFound):
         d.client.volumes.get(vol)
+
+
+def test_real_docker_persona_and_upgrade(token):
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-upgrade",
+        description="",
+        provider="deepseek",
+        model="deepseek-chat",
+        api_key="sk-x",
+        api_base="",
+        telegram_token=token,
+        allow_from=["42"],
+    )
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        files = {f["name"]: f for f in svc.read_persona(agent.id)}
+        assert files["AGENT.md"]["exists"] is False
+
+        svc.write_persona(agent.id, "AGENT.md", "You are a test agent.")
+        svc.write_persona(agent.id, "memory/MEMORY.md", "remember this")
+        files = {f["name"]: f for f in svc.read_persona(agent.id)}
+        assert files["AGENT.md"]["content"] == "You are a test agent."
+        assert files["memory/MEMORY.md"]["content"] == "remember this"
+
+        old_cid = agent.container_id
+        svc.upgrade(agent.id, "agent-manager/fake-picoclaw:v2")
+        assert agent.status == "running" and agent.image == "agent-manager/fake-picoclaw:v2"
+        assert agent.container_id != old_cid
+        with pytest.raises(docker.errors.NotFound):
+            d.client.containers.get(old_cid)
+        assert d.client.containers.get(agent.container_id).image.tags  # new image in use
+        files = {f["name"]: f for f in svc.read_persona(agent.id)}
+        assert files["AGENT.md"]["content"] == "You are a test agent."  # volume kept
+
+        svc.upgrade(agent.id, "agent-manager/fake-picoclaw:broken")
+        assert agent.status == "running", agent.status_detail
+        assert agent.image == "agent-manager/fake-picoclaw:v2"  # rolled back
+        assert "rolled back" in agent.status_detail
+        assert d.client.containers.get(agent.container_id).attrs["Config"]["Image"] == "agent-manager/fake-picoclaw:v2"
+        assert len(d.client.containers.list(all=True, filters={"label": f"agent-manager.id={agent.id}"})) == 1
+        files = {f["name"]: f for f in svc.read_persona(agent.id)}
+        assert files["memory/MEMORY.md"]["content"] == "remember this"
+    finally:
+        vol = agent.volume_name
+        svc.delete(agent.id)
+        db.close()
+    with pytest.raises(docker.errors.NotFound):
+        d.client.volumes.get(vol)

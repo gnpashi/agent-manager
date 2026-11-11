@@ -36,6 +36,20 @@ class AgentUpdate(BaseModel):
     exec_enabled: bool | None = None
 
 
+class UpgradeIn(BaseModel):
+    image: str | None = None
+
+
+class PersonaIn(BaseModel):
+    content: str
+
+
+class AlertSettingsIn(BaseModel):
+    token: str | None = None  # None = keep, "" = clear
+    chat_id: str | None = None
+    enabled: bool | None = None
+
+
 class AgentOut(BaseModel):
     id: str
     name: str

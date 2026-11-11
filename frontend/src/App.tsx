@@ -5,6 +5,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import NewAgent from "./pages/NewAgent";
 import AgentPage from "./pages/AgentPage";
+import SettingsPage from "./pages/SettingsPage";
 
 export default function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
@@ -26,6 +27,9 @@ export default function App() {
           <span className="logo">◆</span> Agent Manager
         </Link>
         <div className="topbar-right">
+          <Link to="/settings" className="muted">
+            Settings
+          </Link>
           <span className="muted">{user}</span>
           <button className="btn ghost sm" onClick={() => api.logout().finally(() => setUser(null))}>
             Log out
@@ -37,6 +41,7 @@ export default function App() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/agents/new" element={<NewAgent />} />
           <Route path="/agents/:id" element={<AgentPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

@@ -43,6 +43,13 @@ export type Stats = {
 // Set by the backend in index.html when served under a sub-path, e.g. "/manager".
 export const BASE: string = (window as unknown as { __BASE__?: string }).__BASE__ ?? "";
 
+export type PersonaFile = { name: string; help: string; exists: boolean; content: string };
+export type AlertSettings = { enabled: boolean; chat_id: string; token_masked: string };
+export type Versions = {
+  default_image: string;
+  latest: { tag: string; image: string; published_at: string; url: string } | null;
+};
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -83,6 +90,16 @@ export const api = {
   remove: (id: string) => request<void>("DELETE", `/agents/${id}`),
   logs: (id: string, tail = 300) => request<{ logs: string }>("GET", `/agents/${id}/logs?tail=${tail}`),
   stats: (id: string) => request<Stats>("GET", `/agents/${id}/stats`),
+  persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
+  savePersona: (id: string, name: string, content: string) =>
+    request("PUT", `/agents/${id}/persona/${name}`, { content }),
+  upgrade: (id: string, image: string) => request<Agent>("POST", `/agents/${id}/upgrade`, { image }),
+  versions: () => request<Versions>("GET", "/picoclaw/versions"),
+  alerts: () => request<AlertSettings>("GET", "/settings/alerts"),
+  saveAlerts: (body: { token?: string; chat_id?: string; enabled?: boolean }) =>
+    request<AlertSettings>("PUT", "/settings/alerts", body),
+  detectChat: (token?: string) => request<{ chat_id: string; name: string }>("POST", "/settings/alerts/detect-chat", token ? { token } : {}),
+  testAlert: (body: { token?: string; chat_id?: string }) => request("POST", "/settings/alerts/test", body),
   events: (agentId?: string) => request<AgentEvent[]>("GET", `/events${agentId ? `?agent_id=${agentId}` : ""}`),
 };
 

@@ -114,6 +114,24 @@ class DockerService:
         buf.seek(0)
         self.client.containers.get(container_id).put_archive(dest, buf.getvalue())
 
+    def read_file(self, container_id: str, path: str) -> bytes | None:
+        """Read one file from a container (running or stopped). None if missing."""
+        c = self.client.containers.get(container_id)
+        try:
+            stream, _ = c.get_archive(path)
+        except NotFound:
+            return None
+        with tarfile.open(fileobj=io.BytesIO(b"".join(stream))) as tar:
+            member = tar.next()
+            if member is None or not member.isfile():
+                return None
+            f = tar.extractfile(member)
+            return f.read() if f else None
+
+    def write_file(self, container_id: str, path: str, data: bytes) -> None:
+        directory, _, name = path.rpartition("/")
+        self.write_files(container_id, {name: data}, dest=directory or "/")
+
     def start(self, container_id: str) -> None:
         self.client.containers.get(container_id).start()
 

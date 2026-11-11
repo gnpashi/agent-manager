@@ -55,6 +55,13 @@ Open `https://<SITE_ADDRESS>` and sign in.
 
 The bot answers only the users in "Allowed Telegram users".
 
+## Features
+
+- **Agents:** create, start, stop, restart, edit and delete; live logs; CPU and memory usage; event history.
+- **Persona tab:** edit the agent's `AGENT.md` (instructions), `SOUL.md` (personality), `USER.md`, `HEARTBEAT.md` (periodic tasks) and `memory/MEMORY.md`. PicoClaw re-reads these files on change, so no restart is needed.
+- **Telegram alerts** (Settings): a dedicated bot messages you when an agent goes down, when it recovers, and when an upgrade fails. At most one "down" alert per agent per 15 minutes; if the agent is still down after that, you get one reminder.
+- **Upgrade:** recreate an agent on a newer PicoClaw image while keeping its data. The new image is pulled first, and if it doesn't become healthy the agent is rolled back automatically. The page shows when a newer release exists (from GitHub releases or `PICOCLAW_IMAGE`).
+
 ## Local development
 
 ```bash

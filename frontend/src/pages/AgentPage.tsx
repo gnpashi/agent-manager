@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Agent, AgentEvent, BASE, Meta, Stats, api, fmtBytes, fmtTime } from "../api";
+import { Agent, AgentEvent, BASE, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
 
 export default function AgentPage() {
@@ -11,8 +11,14 @@ export default function AgentPage() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"logs" | "settings" | "events">("logs");
+  const [tab, setTab] = useState<"logs" | "persona" | "settings" | "events">("logs");
   const [deleting, setDeleting] = useState(false);
+  const [versions, setVersions] = useState<Versions | null>(null);
+  const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.versions().then(setVersions).catch(() => {});
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -55,6 +61,9 @@ export default function AgentPage() {
 
   const transitional = ["creating", "starting", "deleting"].includes(agent.status);
   const s = stats?.stats;
+  // Offer the newest known image that differs from what the agent runs.
+  const candidate = [versions?.latest?.image, versions?.default_image].find((i) => i && i !== agent.image) ?? null;
+  const tagOf = (img: string) => img.split(":").pop() ?? img;
 
   return (
     <>
@@ -67,7 +76,7 @@ export default function AgentPage() {
             <h1>{agent.name}</h1>
             <StatusBadge status={agent.status} />
           </div>
-          <div className="row gap-sm">
+          <div className="row gap-sm actions">
             {agent.status === "stopped" ? (
               <button className="btn" disabled={busy || transitional} onClick={() => power("start")}>
                 Start
@@ -79,6 +88,9 @@ export default function AgentPage() {
             )}
             <button className="btn" disabled={busy || transitional} onClick={() => power("restart")}>
               Restart
+            </button>
+            <button className="btn" disabled={busy || transitional} onClick={() => setUpgradeTo(candidate ?? agent.image)}>
+              Upgrade…
             </button>
             <a className={`btn ${transitional ? "disabled" : ""}`} href={`${BASE}/api/agents/${agent.id}/export`}>
               Download data
@@ -94,18 +106,38 @@ export default function AgentPage() {
       <ErrorBox error={error} />
       {agent.status_detail && <pre className="alert pre">{agent.status_detail}</pre>}
       {transitional && <div className="info">This agent is {agent.status}. This page refreshes automatically.</div>}
+      {candidate && !transitional && (
+        <div className="update-banner">
+          <span>
+            PicoClaw <strong className="mono">{tagOf(candidate)}</strong> is available (this agent runs{" "}
+            <span className="mono">{tagOf(agent.image)}</span>).
+            {versions?.latest?.url && candidate === versions.latest.image && (
+              <>
+                {" "}
+                <a href={versions.latest.url} target="_blank" rel="noreferrer">
+                  Release notes
+                </a>
+              </>
+            )}
+          </span>
+          <button className="btn primary sm" onClick={() => setUpgradeTo(candidate)}>
+            Upgrade
+          </button>
+        </div>
+      )}
 
       <div className="stats">
         <Stat label="Telegram bot" value={agent.telegram_bot_username ? `@${agent.telegram_bot_username}` : "—"} />
         <Stat label="Model" value={`${agent.provider}/${agent.model}`} mono />
         <Stat label="Memory" value={s ? `${fmtBytes(s.memory_bytes)} / ${fmtBytes(s.memory_limit_bytes)}` : agent.mem_limit} />
         <Stat label="CPU" value={s ? `${s.cpu_percent.toFixed(1)}%` : `${agent.cpus} cores max`} />
+        <Stat label="PicoClaw" value={tagOf(agent.image)} mono />
         <Stat label="Restarts" value={String(stats?.container?.restart_count ?? 0)} />
         <Stat label="Started" value={stats?.container?.started_at && agent.status === "running" ? fmtTime(stats.container.started_at) : "—"} />
       </div>
 
       <div className="tabs">
-        {(["logs", "settings", "events"] as const).map((t) => (
+        {(["logs", "persona", "settings", "events"] as const).map((t) => (
           <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
             {t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -113,6 +145,7 @@ export default function AgentPage() {
       </div>
 
       {tab === "logs" && <Logs agentId={agent.id} running={agent.status === "running" || agent.status === "error"} />}
+      {tab === "persona" && <Persona agentId={agent.id} disabled={transitional} />}
       {tab === "settings" && <Settings agent={agent} onSaved={(a) => setAgent(a)} />}
       {tab === "events" && (
         <div className="card table-card">
@@ -137,6 +170,18 @@ export default function AgentPage() {
         </div>
       )}
 
+      {upgradeTo !== null && (
+        <UpgradeDialog
+          agent={agent}
+          initial={upgradeTo}
+          onCancel={() => setUpgradeTo(null)}
+          onDone={(a) => {
+            setAgent(a);
+            setUpgradeTo(null);
+            load();
+          }}
+        />
+      )}
       {deleting && (
         <ConfirmDelete
           agent={agent}
@@ -148,6 +193,148 @@ export default function AgentPage() {
         />
       )}
     </>
+  );
+}
+
+function UpgradeDialog({
+  agent,
+  initial,
+  onCancel,
+  onDone,
+}: {
+  agent: Agent;
+  initial: string;
+  onCancel: () => void;
+  onDone: (a: Agent) => void;
+}) {
+  const [image, setImage] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="modal-backdrop" onClick={onCancel}>
+      <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <h2>Upgrade PicoClaw</h2>
+        <p className="small">
+          The new image is downloaded first while the agent keeps running. Then the container is recreated with the
+          same data, memory and settings, so the bot is offline for a few seconds. If the new version doesn't start,
+          the agent is <strong>rolled back automatically</strong>.
+        </p>
+        <Field label="Image" hint={`Currently: ${agent.image}`}>
+          <input value={image} onChange={(e) => setImage(e.target.value)} className="mono" />
+        </Field>
+        <ErrorBox error={error} />
+        <div className="row end">
+          <button className="btn ghost" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            className="btn primary"
+            disabled={busy || !image.trim()}
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                onDone(await api.upgrade(agent.id, image.trim()));
+              } catch (e) {
+                setError((e as Error).message);
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "Starting…" : image.trim() === agent.image ? "Recreate" : "Upgrade"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Persona({ agentId, disabled }: { agentId: string; disabled: boolean }) {
+  const [files, setFiles] = useState<PersonaFile[] | null>(null);
+  const [current, setCurrent] = useState("AGENT.md");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .persona(agentId)
+      .then((f) => {
+        setFiles(f);
+        setDrafts(Object.fromEntries(f.map((x) => [x.name, x.content])));
+      })
+      .catch((e) => setError(e.message));
+  }, [agentId]);
+
+  if (!files) return error ? <ErrorBox error={error} /> : <p className="muted">Loading…</p>;
+  const file = files.find((f) => f.name === current)!;
+  const draft = drafts[current] ?? "";
+  const dirty = draft !== file.content;
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.savePersona(agentId, current, draft);
+      setFiles((fs) => fs!.map((f) => (f.name === current ? { ...f, content: draft, exists: true } : f)));
+      setSaved(current);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card persona">
+      <div className="persona-list">
+        {files.map((f) => (
+          <button
+            key={f.name}
+            className={`persona-item ${f.name === current ? "active" : ""}`}
+            onClick={() => {
+              setCurrent(f.name);
+              setSaved(null);
+            }}
+          >
+            <span className="mono">
+              {f.name}
+              {drafts[f.name] !== f.content ? " •" : ""}
+            </span>
+            <span className="small muted">{f.exists ? f.help.split(":")[0].split(".")[0] : "Not created yet"}</span>
+          </button>
+        ))}
+      </div>
+      <div className="persona-editor">
+        <div className="muted small">{file.help}</div>
+        <textarea
+          value={draft}
+          spellCheck={false}
+          disabled={disabled}
+          placeholder={file.exists ? "" : "This file doesn't exist yet. Write something and save to create it."}
+          onChange={(e) => {
+            setDrafts((d) => ({ ...d, [current]: e.target.value }));
+            setSaved(null);
+          }}
+        />
+        <ErrorBox error={error} />
+        <div className="row between">
+          <span className="muted small">Changes apply to the next message. No restart needed.</span>
+          <div className="row gap">
+            {saved === current && !dirty && <span className="ok small">Saved</span>}
+            {dirty && (
+              <button className="btn ghost" onClick={() => setDrafts((d) => ({ ...d, [current]: file.content }))} disabled={busy}>
+                Discard
+              </button>
+            )}
+            <button className="btn primary" onClick={save} disabled={!dirty || busy || disabled}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

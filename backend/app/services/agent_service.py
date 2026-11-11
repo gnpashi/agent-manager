@@ -10,13 +10,33 @@ from sqlalchemy.orm import Session
 from .. import crypto
 from ..models import Agent, AgentSecret, AgentStatus, Event
 from ..settings import get_settings
-from .docker_service import DockerService
+from .docker_service import PICOCLAW_HOME, DockerService
+from .notifier import notify
 from .picoclaw_config import PROVIDERS, AgentConfigInput, normalize_allow_entry, render_config
 from .telegram import get_bot_username
 
 log = logging.getLogger(__name__)
 
 STUCK_AFTER = timedelta(minutes=10)
+WORKSPACE = f"{PICOCLAW_HOME}/workspace"
+# Persona/instruction files PicoClaw reads from the workspace. It re-reads them
+# when their mtime changes, so edits apply without a restart.
+PERSONA_FILES: dict[str, str] = {
+    "AGENT.md": "Role and instructions: what the agent does and how it should behave.",
+    "SOUL.md": "Personality, tone and values.",
+    "USER.md": "Facts about the people it talks to (names, preferences, language).",
+    "HEARTBEAT.md": "Periodic tasks. Checked every 30 minutes; leave empty to disable.",
+    "memory/MEMORY.md": "Long-term memory. The agent also writes here itself.",
+}
+MAX_PERSONA_BYTES = 256 * 1024
+ALERT_COOLDOWN = timedelta(minutes=15)
+# Process-local alert state (one manager process):
+#   _last_down: agent_id -> time of the last "down" alert (cooldown survives recovery,
+#               so a crash loop doesn't alert on every restart)
+#   _down_open: agents we told the admin are down and haven't reported recovered yet
+_last_down: dict[str, datetime] = {}
+_down_open: set[str] = set()
+IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{2,254}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$")
 # Overwrites any .security.yml written by `picoclaw onboard`, so it cannot
 # override the values we write to config.json.
@@ -184,26 +204,52 @@ class AgentService:
             d.ensure_image(agent.image)
             d.create_volume(agent.volume_name, agent.id)
             d.run_onboard(agent.image, agent.volume_name, agent.id)
-            agent.container_id = d.create_agent_container(
-                agent_id=agent.id,
-                name=agent.name,
-                image=agent.image,
-                volume=agent.volume_name,
-                mem_limit=agent.mem_limit,
-                cpus=agent.cpus,
-            )
-            self.db.commit()
-            d.write_files(agent.container_id, _config_files(agent))
-            d.start(agent.container_id)
+            self._create_and_start(agent, agent.image)
             self._await_health(agent, "created")
         except Exception as e:  # noqa: BLE001 - surface any Docker error to the UI
             log.exception("provisioning %s failed", agent.name)
-            agent.status = AgentStatus.ERROR
-            agent.status_detail = f"Provisioning failed: {e}"
-            _event(self.db, agent, "error", str(e))
+            self._set_error(agent, f"Provisioning failed: {e}")
             self.db.commit()
 
-    def _await_health(self, agent: Agent, action: str) -> None:
+    def _create_and_start(self, agent: Agent, image: str) -> None:
+        """Create the agent container from `image` on its existing volume, write config, start."""
+        agent.container_id = self.docker.create_agent_container(
+            agent_id=agent.id,
+            name=agent.name,
+            image=image,
+            volume=agent.volume_name,
+            mem_limit=agent.mem_limit,
+            cpus=agent.cpus,
+        )
+        agent.image = image
+        self.db.commit()
+        self.docker.write_files(agent.container_id, _config_files(agent))
+        self.docker.start(agent.container_id)
+
+    def _set_error(self, agent: Agent, detail: str, alert: bool = True) -> None:
+        agent.status = AgentStatus.ERROR
+        agent.status_detail = detail
+        _event(self.db, agent, "error", detail)
+        if alert:
+            self._alert_down(agent, detail)
+
+    def _alert_down(self, agent: Agent, detail: str, still: bool = False) -> None:
+        now = datetime.now(timezone.utc)
+        last = _last_down.get(agent.id)
+        if last and now - last < ALERT_COOLDOWN:
+            return  # crash loop: don't spam; a "still down" reminder follows after the cooldown
+        _last_down[agent.id] = now
+        _down_open.add(agent.id)
+        first_line = detail.strip().splitlines()[0] if detail.strip() else "unknown error"
+        verb = "is still down" if still else "is down"
+        notify(self.db, f"⚠️ Agent '{agent.name}' {verb}\n{first_line}")
+
+    def _alert_recovered_if_healthy(self, agent: Agent, health: str | None) -> None:
+        if agent.id in _down_open and agent.status == AgentStatus.RUNNING and health == "healthy":
+            _down_open.discard(agent.id)
+            notify(self.db, f"✅ Agent '{agent.name}' is running again")
+
+    def _await_health(self, agent: Agent, action: str, alert: bool = True) -> bool:
         agent.status = AgentStatus.STARTING
         agent.status_detail = ""
         self.db.commit()
@@ -212,12 +258,12 @@ class AgentService:
             agent.status = AgentStatus.RUNNING
             agent.status_detail = ""
             _event(self.db, agent, action)
+            self._alert_recovered_if_healthy(agent, "healthy")
         else:
-            agent.status = AgentStatus.ERROR
             tail = self.docker.logs(agent.container_id, tail=30)
-            agent.status_detail = f"Agent did not become healthy: {detail}\n{tail}"
-            _event(self.db, agent, "error", agent.status_detail)
+            self._set_error(agent, f"Agent did not become healthy: {detail}\n{tail}", alert=alert)
         self.db.commit()
+        return ok
 
     # ---------- power ----------
     def _require_container(self, agent: Agent) -> str:
@@ -284,6 +330,111 @@ class AgentService:
         self._await_health(agent, "restarted")
         return agent
 
+    # ---------- persona files ----------
+    def _persona_path(self, name: str) -> str:
+        if name not in PERSONA_FILES:
+            raise AgentError(f"Unknown file '{name}'", 404)
+        return f"{WORKSPACE}/{name}"
+
+    def read_persona(self, agent_id: str) -> list[dict]:
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        out = []
+        for name, help_text in PERSONA_FILES.items():
+            data = self.docker.read_file(cid, self._persona_path(name))
+            out.append(
+                {
+                    "name": name,
+                    "help": help_text,
+                    "exists": data is not None,
+                    "content": data.decode(errors="replace") if data is not None else "",
+                }
+            )
+        return out
+
+    def write_persona(self, agent_id: str, name: str, content: str) -> None:
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        data = content.replace("\r\n", "\n").encode()
+        if len(data) > MAX_PERSONA_BYTES:
+            raise AgentError(f"File too large (max {MAX_PERSONA_BYTES // 1024} KB)", 413)
+        self.docker.write_file(cid, self._persona_path(name), data)
+        _event(self.db, agent, "persona", f"edited {name}")
+        self.db.commit()
+
+    # ---------- upgrade ----------
+    def check_upgrade(self, agent_id: str, image: str | None) -> tuple[Agent, str]:
+        """Fast validation done in the request before upgrading in the background."""
+        agent = self.get(agent_id)
+        self._require_container(agent)
+        if agent.status == AgentStatus.STARTING:
+            raise AgentError("Agent is busy; try again in a moment", 409)
+        image = (image or self.s.picoclaw_image).strip()
+        if not IMAGE_RE.match(image):
+            raise AgentError("Invalid image reference")
+        return agent, image
+
+    def upgrade(self, agent_id: str, image: str | None = None) -> Agent:
+        """Recreate the container on a new PicoClaw image, keeping the volume.
+        Rolls back to the previous image if the new one does not become healthy."""
+        agent = self.get(agent_id)
+        old_cid = self._require_container(agent)
+        image = (image or self.s.picoclaw_image).strip()
+        if not IMAGE_RE.match(image):
+            raise AgentError("Invalid image reference")
+        old_image = agent.image
+        prev_status, prev_detail = agent.status, agent.status_detail
+        was_stopped = prev_status == AgentStatus.STOPPED
+
+        # Pull first, while the agent keeps running.
+        try:
+            self.docker.ensure_image(image)
+        except Exception as e:  # noqa: BLE001
+            agent.status, agent.status_detail = prev_status, prev_detail
+            _event(self.db, agent, "upgrade_failed", f"Could not pull {image}: {e}")
+            self.db.commit()
+            raise AgentError(f"Could not pull {image}: {e}", 502) from None
+
+        agent.status = AgentStatus.STARTING
+        agent.status_detail = f"Upgrading to {image}"
+        self.db.commit()
+        self.docker.stop(old_cid)
+        self.docker.remove_container(old_cid)
+        try:
+            self._create_and_start(agent, image)
+            ok = self._await_health(agent, "upgraded", alert=False)
+        except Exception as e:  # noqa: BLE001
+            ok, agent.status_detail = False, str(e)
+        if ok:
+            _event(self.db, agent, "upgraded", f"{old_image} -> {image}")
+            self.db.commit()
+            if was_stopped:
+                self.stop(agent.id)
+            return agent
+
+        # Roll back.
+        reason = agent.status_detail
+        log.warning("upgrade of %s to %s failed, rolling back: %s", agent.name, image, reason)
+        if agent.container_id:
+            self.docker.remove_container(agent.container_id)
+        try:
+            self._create_and_start(agent, old_image)
+            rolled = self._await_health(agent, "rolled_back")
+        except Exception as e:  # noqa: BLE001
+            rolled = False
+            self._set_error(agent, f"Rollback to {old_image} failed: {e}")
+        note = f"Upgrade to {image} failed; {'rolled back to' if rolled else 'could not roll back to'} {old_image}.\n{reason}"
+        if rolled:
+            agent.status_detail = note
+            _event(self.db, agent, "upgrade_failed", note)
+            notify(self.db, f"⚠️ Upgrade of '{agent.name}' to {image} failed. Rolled back to {old_image}.")
+        else:
+            agent.status_detail = note + "\n" + agent.status_detail
+        self.db.commit()
+        if rolled and was_stopped:
+            self.stop(agent.id)
+        return agent
+
     # ---------- delete ----------
     def export(self, agent_id: str) -> tuple[str, bytes]:
         agent = self.get(agent_id)
@@ -318,9 +469,7 @@ class AgentService:
                 if updated.tzinfo is None:
                     updated = updated.replace(tzinfo=timezone.utc)
                 if datetime.now(timezone.utc) - updated > STUCK_AFTER:
-                    agent.status = AgentStatus.ERROR
-                    agent.status_detail = "Operation was interrupted. Restart or delete the agent."
-                    _event(self.db, agent, "status", "stuck transitional state -> error")
+                    self._set_error(agent, "Operation was interrupted. Restart or delete the agent.")
                     summary["updated"] += 1
                 continue
             if not agent.container_id:
@@ -342,8 +491,14 @@ class AgentService:
             if new != agent.status or detail != agent.status_detail:
                 if new != agent.status:
                     _event(self.db, agent, "status", f"{agent.status} -> {new}. {detail}".strip())
+                    if new == AgentStatus.ERROR:
+                        self._alert_down(agent, detail)
                 agent.status, agent.status_detail = new, detail
                 summary["updated"] += 1
+            self._alert_recovered_if_healthy(agent, info["health"] if info else None)
+            if agent.status == AgentStatus.ERROR and agent.id not in _down_open:
+                # A crash suppressed by the cooldown (or after a recovery) is reported once it expires.
+                self._alert_down(agent, agent.status_detail, still=True)
         self.db.commit()
         for c in self.docker.managed_containers():
             aid = c.labels.get("agent-manager.id")

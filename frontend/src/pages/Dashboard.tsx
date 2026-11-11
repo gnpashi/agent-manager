@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Agent, api } from "../api";
+import { Agent, Versions, api } from "../api";
 import { ConfirmDelete, ErrorBox, StatusBadge } from "../components";
 
 export default function Dashboard() {
@@ -9,6 +9,12 @@ export default function Dashboard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<Agent | null>(null);
   const nav = useNavigate();
+  const [versions, setVersions] = useState<Versions | null>(null);
+  useEffect(() => {
+    api.versions().then(setVersions).catch(() => {});
+  }, []);
+  const hasUpdate = (a: Agent) =>
+    [versions?.latest?.image, versions?.default_image].some((i) => i && i !== a.image);
 
   const load = useCallback(() => {
     api.agents().then(setAgents).catch((e) => setError(e.message));
@@ -73,7 +79,10 @@ export default function Dashboard() {
                 return (
                   <tr key={a.id} onClick={() => nav(`/agents/${a.id}`)} className="clickable">
                     <td>
-                      <div className="strong">{a.name}</div>
+                      <div className="strong">
+                        {a.name}
+                        {hasUpdate(a) && <span className="tag" title="A newer PicoClaw version is available">update</span>}
+                      </div>
                       {a.description && <div className="muted small">{a.description}</div>}
                     </td>
                     <td>
