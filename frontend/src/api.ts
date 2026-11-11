@@ -50,6 +50,18 @@ export type Versions = {
   latest: { tag: string; image: string; published_at: string; url: string } | null;
 };
 
+export type BackupInfo = {
+  name: string;
+  size: number;
+  created_at: string;
+  reason?: string;
+  uploaded?: boolean;
+  agents: { name: string; has_data: boolean; image: string }[];
+  warnings?: string[];
+};
+export type BackupList = { backups: BackupInfo[]; schedule: { enabled: boolean; hour_utc: number; keep: number } };
+export type RestoreResult = { restored: string[]; errors: Record<string, string> };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -100,6 +112,23 @@ export const api = {
     request<AlertSettings>("PUT", "/settings/alerts", body),
   detectChat: (token?: string) => request<{ chat_id: string; name: string }>("POST", "/settings/alerts/detect-chat", token ? { token } : {}),
   testAlert: (body: { token?: string; chat_id?: string }) => request("POST", "/settings/alerts/test", body),
+  backups: () => request<BackupList>("GET", "/backups"),
+  backupNow: () => request<BackupInfo>("POST", "/backups"),
+  deleteBackup: (name: string) => request<void>("DELETE", `/backups/${name}`),
+  restoreBackup: (name: string, agents: string[] | null, restoreSettings: boolean) =>
+    request<RestoreResult>("POST", `/backups/${name}/restore`, { agents, restore_settings: restoreSettings }),
+  uploadBackup: async (file: File) => {
+    const res = await fetch(`${BASE}/api/backups/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "agent-manager", "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, String(data?.detail ?? res.statusText));
+    return data as BackupInfo;
+  },
+  backupUrl: (name: string) => `${BASE}/api/backups/${name}`,
   events: (agentId?: string) => request<AgentEvent[]>("GET", `/events${agentId ? `?agent_id=${agentId}` : ""}`),
 };
 

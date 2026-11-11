@@ -114,6 +114,9 @@ class DockerService:
         buf.seek(0)
         self.client.containers.get(container_id).put_archive(dest, buf.getvalue())
 
+    def put_archive(self, container_id: str, path: str, data: bytes) -> None:
+        self.client.containers.get(container_id).put_archive(path, data)
+
     def read_file(self, container_id: str, path: str) -> bytes | None:
         """Read one file from a container (running or stopped). None if missing."""
         c = self.client.containers.get(container_id)

@@ -62,6 +62,36 @@ The bot answers only the users in "Allowed Telegram users".
 - **Telegram alerts** (Settings): a dedicated bot messages you when an agent goes down, when it recovers, and when an upgrade fails. At most one "down" alert per agent per 15 minutes; if the agent is still down after that, you get one reminder.
 - **Upgrade:** recreate an agent on a newer PicoClaw image while keeping its data. The new image is pulled first, and if it doesn't become healthy the agent is rolled back automatically. The page shows when a newer release exists (from GitHub releases or `PICOCLAW_IMAGE`).
 
+## Backups
+
+- **Automatic:** a backup runs every night at 03:00 UTC, and the last 14 are kept. Change this with `BACKUP_HOUR_UTC`, `BACKUP_KEEP` or `BACKUPS_ENABLED` in `.env`. A failed backup sends an alert.
+- **Manual:** the **Backups** page has **Back up now**, **Download**, **Upload…** and **Restore…** (one agent or all of them).
+- **Contents:** a backup holds every agent's settings, keys, persona, memory and workspace, plus the alert settings.
+- **Encryption:** the file is encrypted with `SECRETS_KEY`. Restoring needs the same `.env`, so keep a copy of `.env` somewhere safe. Without it, backups cannot be opened.
+- **Location:** backups are stored in the `app-data` volume, at `/data/backups`. To copy them off the server:
+  ```bash
+  docker compose -f deploy/docker-compose.yml cp app:/data/backups ./backups
+  ```
+
+### Moving to a new server
+
+1. On the old server, open **Backups**, click **Back up now**, then **Download**.
+2. Copy `~/agent-manager/.env` to the new server, in the same place.
+3. On the new server, run `git clone …` and then `./setup.sh`. Answer **Y** to keep the existing `.env`.
+4. Stop the agents on the old server, because two copies of the same bot conflict. Then on the new server, open **Backups**, click **Upload…**, then **Restore…**.
+
+## CI and prebuilt images
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push:
+- the backend tests, including real-Docker integration tests;
+- the frontend build.
+
+On `main` it also publishes `ghcr.io/<owner>/agent-manager:latest` and `:sha-<commit>`. `update.sh` and `setup.sh` pull that image instead of building it locally, and fall back to a local build if the pull fails.
+
+If the repository is private, the image is private too. To let the server pull it, choose one:
+- make the package public: on GitHub, go to **Packages → agent-manager → Package settings → Change visibility**;
+- or log the server in with a token that has `read:packages`: `docker login ghcr.io -u <user>`.
+
 ## Local development
 
 ```bash

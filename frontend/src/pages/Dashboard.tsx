@@ -63,7 +63,7 @@ export default function Dashboard() {
         </div>
       ) : (
         <div className="card table-card">
-          <table className="table">
+          <table className="table agents-table">
             <thead>
               <tr>
                 <th>Name</th>

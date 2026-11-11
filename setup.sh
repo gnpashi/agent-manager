@@ -38,11 +38,44 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
+# Get the app image: the prebuilt one from GitHub Actions if reachable, else build.
+get_image() {
+  local repo
+  repo=$(grep -E '^APP_IMAGE=' .env 2>/dev/null | cut -d= -f2- | tr -d "'\"" || true)
+  repo=${repo:-ghcr.io/gnpashi/agent-manager}
+  if docker pull -q "${repo}:latest" >/dev/null 2>&1; then
+    echo "Using prebuilt image ${repo}:latest"
+  else
+    echo "Building the app image (first time takes a few minutes)..."
+    "${COMPOSE[@]}" build
+  fi
+}
+
+envval() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d "'\"" || true; }
+
+keep=""
 if [ -f .env ] && grep -q '^ADMIN_PASSWORD_HASH=.\$argon2' .env; then
-  read -rp ".env already exists. Overwrite it? [y/N] " ans
-  [[ "$ans" =~ ^[Yy]$ ]] || { echo "Keeping existing .env"; exit 0; }
-  cp .env ".env.backup.$(date +%s)"
+  echo ".env already exists (for example, copied from your old server)."
+  read -rp "Keep it and start with it? [Y/n] " ans
+  if [[ "$ans" =~ ^[Nn]$ ]]; then
+    cp .env ".env.backup.$(date +%s)"
+  else
+    keep=1
+  fi
 fi
+
+if [ -n "$keep" ]; then
+  base=$(envval BASE_PATH)
+  if [ "$(envval ACCESS_MODE)" = "public" ]; then
+    mode=2
+    site=$(envval SITE_ADDRESS)
+  else
+    mode=1
+    if grep -q '^ACCESS_MODE=' .env; then :; else printf '\nACCESS_MODE=tailscale\n' >> .env; fi
+    find_tailscale && echo "Using tailscale: ${TS[*]}" || true
+  fi
+  get_image
+else
 
 # --- access mode ---
 echo
@@ -90,8 +123,7 @@ done
 [ -f .env ] || cp .env.example .env
 
 echo
-echo "Building the app image (first time takes a few minutes)..."
-"${COMPOSE[@]}" build
+get_image
 
 echo "Generating secrets..."
 secrets=$(PW="$pw" "${COMPOSE[@]}" run --rm --no-deps -T -e PW app python -c '
@@ -125,6 +157,7 @@ AGENT_MEM_LIMIT=128m
 AGENT_CPUS=0.5
 EOF
 chmod 600 .env
+fi
 
 echo "Starting..."
 if [ "$mode" = "1" ]; then

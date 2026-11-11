@@ -29,6 +29,7 @@ class FakeDocker:
 
     def remove_volume(self, name):
         self.volumes.discard(name)
+        self.volume_files.pop(name, None)
 
     def run_onboard(self, *a):
         return "ok"
@@ -38,10 +39,23 @@ class FakeDocker:
         cid = f"cid-{name}" if self.n == 1 else f"cid-{name}-{self.n}"
         self.containers[cid] = {"status": "created", "agent_id": agent_id, "image": image, "volume": volume}
         self.volume_files.setdefault(volume, {"workspace/SOUL.md": b"default soul"})
+        self.volumes.add(volume)
         return cid
 
     def _vol(self, cid):
         return self.volume_files[self.containers[cid]["volume"]]
+
+    def export_volume(self, cid):
+        import json as _j
+
+        return _j.dumps({k: v.decode() for k, v in self._vol(cid).items()}).encode()
+
+    def put_archive(self, cid, path, data):
+        import json as _j
+
+        assert path == "/root"
+        self._vol(cid).clear()
+        self._vol(cid).update({k: v.encode() for k, v in _j.loads(data).items()})
 
     def read_file(self, cid, path):
         return self._vol(cid).get(path.removeprefix("/root/.picoclaw/"))
@@ -333,3 +347,79 @@ def test_alert_settings_and_crash_alerts(authed, fake, token, monkeypatch):
     fake.containers["cid-bot-one"]["status"] = "exited"
     reconcile()
     assert len(sent) == 3  # disabled: nothing new
+
+
+def test_backup_and_restore(authed, fake, token, token2):
+    import os
+
+    from app.settings import get_settings
+
+    for b in authed.get("/api/backups").json()["backups"]:
+        authed.delete(f"/api/backups/{b['name']}", headers=H)
+    a1 = _create(authed, token, "bot-one")
+    a2 = _create(authed, token2, "bot-two")
+    authed.put(f"/api/agents/{a1}/persona/AGENT.md", json={"content": "original"}, headers=H)
+
+    r = authed.post("/api/backups", headers=H)
+    assert r.status_code == 200, r.text
+    name = r.json()["name"]
+    assert [a["name"] for a in r.json()["agents"]] == ["bot-one", "bot-two"]
+    listed = authed.get("/api/backups").json()["backups"]
+    assert listed[0]["name"] == name and listed[0]["size"] > 0
+    raw = open(os.path.join(get_settings().backup_dir, name), "rb").read()
+    assert token.encode() not in raw and b"original" not in raw  # encrypted at rest
+
+    # Change one agent, delete the other, then restore everything.
+    authed.put(f"/api/agents/{a1}/persona/AGENT.md", json={"content": "changed"}, headers=H)
+    authed.delete(f"/api/agents/{a2}", headers=H)
+    r = authed.post(f"/api/backups/{name}/restore", json={}, headers=H)
+    assert r.status_code == 200 and r.json() == {"restored": ["bot-one", "bot-two"], "errors": {}}, r.text
+
+    agents = {a["name"]: a for a in authed.get("/api/agents").json()}
+    assert set(agents) == {"bot-one", "bot-two"}
+    assert all(a["status"] == "running" for a in agents.values())
+    p = {f["name"]: f for f in authed.get(f"/api/agents/{agents['bot-one']['id']}/persona").json()}
+    assert p["AGENT.md"]["content"] == "original"
+    cid2 = [c for c, v in fake.containers.items() if v["agent_id"] == agents["bot-two"]["id"]][0]
+    assert token2 in fake.files[cid2]["config.json"].decode()  # secrets came back
+    assert agents["bot-two"]["api_key_masked"] == "••••cdef"
+
+    # Restoring a single agent works too.
+    r = authed.post(f"/api/backups/{name}/restore", json={"agents": ["bot-two"]}, headers=H)
+    assert r.json()["restored"] == ["bot-two"]
+
+    # Download + upload round trip; a file from another key is rejected.
+    blob = authed.get(f"/api/backups/{name}").content
+    assert blob == raw
+    r = authed.post("/api/backups/upload?filename=" + name, content=blob, headers=H)
+    assert r.status_code == 200 and r.json()["name"] != name and r.json()["uploaded"]
+    from cryptography.fernet import Fernet
+
+    other = Fernet(Fernet.generate_key()).encrypt(b"not ours")
+    r = authed.post("/api/backups/upload", content=other, headers=H)
+    assert r.status_code == 400 and "different SECRETS_KEY" in r.json()["detail"]
+    assert authed.get("/api/backups/..%2Fagent-manager.db").status_code == 404
+    assert authed.get("/api/backups/backup-20990101-000000.amb").status_code == 404
+
+
+def test_restore_refuses_token_in_use(authed, fake, token):
+    a1 = _create(authed, token, "bot-one")
+    name = authed.post("/api/backups", headers=H).json()["name"]
+    # Rename scenario: the same bot now belongs to a different agent.
+    authed.delete(f"/api/agents/{a1}", headers=H)
+    _create(authed, token, "bot-renamed")
+    r = authed.post(f"/api/backups/{name}/restore", json={"agents": ["bot-one"]}, headers=H)
+    assert r.json()["restored"] == [] and "already used by agent 'bot-renamed'" in r.json()["errors"]["bot-one"]
+
+
+def test_backup_prune(authed, fake):
+    from app.services import backup
+
+    for b in backup.list_backups():
+        backup.delete_backup(b["name"])
+    names = []
+    for _ in range(4):
+        names.append(authed.post("/api/backups", headers=H).json()["name"])
+    removed = backup.prune(2)
+    assert sorted(removed) == sorted(names[:2])
+    assert [b["name"] for b in backup.list_backups()] == sorted(names[2:], reverse=True)

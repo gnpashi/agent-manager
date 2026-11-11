@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     # Serve the whole site under a sub-path, e.g. "/manager". Empty = site root.
     base_path: str = ""
 
+    # Backups (encrypted with SECRETS_KEY). In Docker this lives in the app-data volume.
+    backup_dir: str = "./data/backups"
+    backups_enabled: bool = True
+    backup_hour_utc: int = 3
+    backup_keep: int = 14
+    backup_max_upload_mb: int = 2048
+
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
 

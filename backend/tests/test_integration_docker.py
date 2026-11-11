@@ -145,3 +145,38 @@ def test_real_docker_persona_and_upgrade(token):
         db.close()
     with pytest.raises(docker.errors.NotFound):
         d.client.volumes.get(vol)
+
+
+def test_real_docker_backup_restore(token):
+    from app.services import backup
+
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-backup", description="", provider="deepseek", model="deepseek-chat",
+        api_key="sk-x", api_base="", telegram_token=token, allow_from=["42"],
+    )  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        svc.write_persona(agent.id, "memory/MEMORY.md", "the user likes tea")
+        meta = backup.create_backup(db, d)
+        assert meta["agents"] == [{"name": "it-backup", "has_data": True, "image": agent.image}]
+
+        svc.delete(agent.id)
+        res = backup.restore(db, svc, meta["name"])
+        assert res == {"restored": ["it-backup"], "errors": {}}
+        agent = svc.all()[0]
+        assert agent.name == "it-backup" and agent.status == "running", agent.status_detail
+        files = {f["name"]: f for f in svc.read_persona(agent.id)}
+        assert files["memory/MEMORY.md"]["content"] == "the user likes tea"
+        assert files["memory/MEMORY.md"]["content"]
+        assert "workspace/AGENTS.md" in json.dumps(
+            [m for m in tarfile.open(fileobj=io.BytesIO(d.export_volume(agent.container_id))).getnames()]
+        )  # onboard workspace came back too
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()

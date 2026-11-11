@@ -19,6 +19,7 @@ os.environ.update(
         "AGENT_NETWORK": "am-test-agents",
         "AGENT_START_TIMEOUT": "40",
         "FRONTEND_DIST": f"{_tmp}/no-frontend",
+        "BACKUP_DIR": f"{_tmp}/backups",
     }
 )
 

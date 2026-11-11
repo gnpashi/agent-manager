@@ -1,7 +1,8 @@
 import asyncio
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
 
@@ -11,7 +12,7 @@ from .. import crypto
 from ..schemas import AgentCreate, AgentOut, AgentUpdate, AlertSettingsIn, EventOut, LoginIn, PersonaIn, UpgradeIn
 from ..services.agent_service import AgentError, AgentService
 from ..services.docker_service import DockerService
-from ..services import notifier, releases
+from ..services import backup, notifier, releases
 from ..services.log_stream import LogFollower, follow_until_stopped
 from ..services.picoclaw_config import PROVIDERS
 from ..services.telegram import TelegramError
@@ -226,6 +227,74 @@ def test_alert(body: AlertSettingsIn | None = None, db: Session = Depends(get_db
     except notifier.AlertError as e:
         raise HTTPException(400, str(e)) from None
     return {"ok": True}
+
+
+# ---------- backups ----------
+class RestoreIn(BaseModel):
+    agents: list[str] | None = None
+    restore_settings: bool = False
+
+
+def _bcall(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except backup.BackupError as e:
+        raise HTTPException(e.status_code, str(e)) from None
+
+
+@router.get("/backups", dependencies=[Depends(require_admin)])
+def list_backups():
+    s = get_settings()
+    return {
+        "backups": backup.list_backups(),
+        "schedule": {"enabled": s.backups_enabled, "hour_utc": s.backup_hour_utc, "keep": s.backup_keep},
+    }
+
+
+@router.post("/backups", dependencies=[Depends(require_admin)])
+def create_backup(db: Session = Depends(get_db)):
+    meta = backup.create_backup(db, docker_service(), reason="manual")
+    backup.prune(get_settings().backup_keep)
+    return meta
+
+
+@router.post("/backups/upload", dependencies=[Depends(require_admin)])
+async def upload_backup(request: Request, filename: str | None = None):
+    # Raw body upload (no multipart dependency), streamed to disk.
+    import os
+
+    tmp = backup.upload_tmp_path()
+    total = 0
+    limit = get_settings().backup_max_upload_mb * 1024 * 1024
+    try:
+        with open(tmp, "wb") as f:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(413, "Backup file too large")
+                f.write(chunk)
+        return await asyncio.to_thread(_bcall, backup.save_upload, tmp, filename)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+@router.get("/backups/{name}", dependencies=[Depends(require_admin)])
+def download_backup(name: str):
+    path = _bcall(backup.path_for_download, name)
+    return FileResponse(path, media_type="application/octet-stream", filename=name)
+
+
+@router.delete("/backups/{name}", status_code=204, dependencies=[Depends(require_admin)])
+def delete_backup(name: str):
+    _bcall(backup.delete_backup, name)
+    return Response(status_code=204)
+
+
+@router.post("/backups/{name}/restore", dependencies=[Depends(require_admin)])
+def restore_backup(name: str, body: RestoreIn, db: Session = Depends(get_db)):
+    svc = AgentService(db, docker_service())
+    return _bcall(backup.restore, db, svc, name, body.agents, body.restore_settings)
 
 
 # ---------- PicoClaw versions ----------

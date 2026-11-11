@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -57,15 +58,47 @@ class PrefixMiddleware:
         return await self.app(scope, receive, send)
 
 
+def _backup_once() -> None:
+    from .services import backup, notifier
+
+    db = session_factory()()
+    try:
+        meta = backup.create_backup(db, docker_service(), reason="scheduled")
+        backup.prune(get_settings().backup_keep)
+        if meta.get("warnings"):
+            notifier.notify(db, "⚠️ Nightly backup finished with warnings:\n" + "\n".join(meta["warnings"]))
+    except Exception as e:  # noqa: BLE001
+        log.exception("scheduled backup failed")
+        notifier.notify(db, f"⚠️ Nightly backup failed: {e}")
+    finally:
+        db.close()
+
+
+def _seconds_until(hour_utc: int) -> float:
+    now = datetime.now(timezone.utc)
+    nxt = now.replace(hour=hour_utc, minute=0, second=0, microsecond=0)
+    if nxt <= now:
+        nxt += timedelta(days=1)
+    return (nxt - now).total_seconds()
+
+
+async def _backup_loop() -> None:
+    while True:
+        await asyncio.sleep(_seconds_until(get_settings().backup_hour_utc))
+        await asyncio.to_thread(_backup_once)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_engine()
-    task = None
+    tasks = []
     if os.environ.get("AGENT_MANAGER_DISABLE_RECONCILER") != "1":
-        task = asyncio.create_task(_reconcile_loop(get_settings().reconcile_interval))
+        tasks.append(asyncio.create_task(_reconcile_loop(get_settings().reconcile_interval)))
+        if get_settings().backups_enabled:
+            tasks.append(asyncio.create_task(_backup_loop()))
     yield
-    if task:
-        task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 def create_app():
