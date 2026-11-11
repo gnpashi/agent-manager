@@ -120,9 +120,14 @@ echo "Starting..."
 if [ "$mode" = "1" ]; then
   "${COMPOSE[@]}" stop caddy >/dev/null 2>&1 || true
   "${TS_COMPOSE[@]}" up -d app
-  SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
+  # Prefer running tailscale as the current user: a user-level tailscaled
+  # (custom --socket, TS_SOCKET, userspace install) is not visible under sudo.
+  SUDO=""
+  if [ ${#TS[@]} -gt 0 ] && [ "$(id -u)" != 0 ] && ! "${TS[@]}" status >/dev/null 2>&1; then
+    SUDO="sudo"
+  fi
   serve_args=(--bg); [ -n "$base" ] && serve_args+=(--set-path "$base")
-  manual="sudo tailscale serve ${serve_args[*]} 8000"
+  manual="tailscale serve ${serve_args[*]} 8000   (add sudo only if tailscale needs it)"
   if [ ${#TS[@]} -eq 0 ]; then
     echo
     echo "The app is running on this server at http://127.0.0.1:8000${base}/"
