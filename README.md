@@ -8,6 +8,30 @@ A small web app for running [PicoClaw](https://github.com/sipeed/picoclaw) AI ag
 
 See [PLAN.md](PLAN.md) for the design.
 
+## Install on a fresh cloud server (Ubuntu)
+
+This repository is private, so the server reads it with a **deploy key**: a read-only key for this repository only.
+
+```bash
+# On the server, as your normal user:
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/agent_manager -C "agent-manager deploy key"
+cat ~/.ssh/agent_manager.pub
+```
+
+Add the printed key in GitHub under **Settings → Deploy keys → Add deploy key**. Leave "Allow write access" unchecked. Then run:
+
+```bash
+printf 'Host github.com\n  IdentityFile ~/.ssh/agent_manager\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+git clone git@github.com:gnpashi/agent-manager.git ~/agent-manager
+cd ~/agent-manager
+sudo ./server-prep.sh        # Docker, Tailscale, firewall, auto security updates, swap
+sudo tailscale up            # add the server to your tailnet
+exit                         # log back in so the docker group applies
+cd ~/agent-manager && ./setup.sh
+```
+
+To move from an existing server, copy `.env` into `~/agent-manager/` before running `./setup.sh`, then restore a backup. See [Moving to a new server](#moving-to-a-new-server).
+
 ## Deploy on a server
 
 Requirements: a Linux server with Docker and Compose, plus a DNS name pointing at it.
