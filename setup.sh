@@ -11,12 +11,21 @@ TS_COMPOSE=(docker compose -f deploy/docker-compose.yml -f deploy/docker-compose
 # sudo, Synology packages) and is sometimes only inside a Docker container.
 TS=()
 find_tailscale() {
-  if [ -n "${TAILSCALE_BIN:-}" ]; then TS=("$TAILSCALE_BIN"); return 0; fi
-  local p
+  # A tailscaled started with --socket=... (e.g. userspace install) needs the
+  # same --socket on every CLI call.
+  local sock
+  sock=$(ps -eo args 2>/dev/null | grep '[t]ailscaled' | grep -o -- '--socket[= ][^ ]*' | head -1 | sed 's/--socket[= ]//')
+  local sockarg=()
+  [ -n "$sock" ] && sockarg=(--socket="$sock")
+  if [ -n "${TAILSCALE_BIN:-}" ]; then TS=("$TAILSCALE_BIN" "${sockarg[@]}"); return 0; fi
+  local p tsd
   p=$(command -v tailscale 2>/dev/null || true)
-  for c in "$p" /usr/bin/tailscale /usr/sbin/tailscale /usr/local/bin/tailscale /snap/bin/tailscale \
+  # The CLI usually sits next to the running tailscaled binary.
+  tsd=$(ps -eo args 2>/dev/null | grep '[t]ailscaled' | awk '{print $1}' | head -1)
+  [ -n "$tsd" ] && tsd="$(dirname "$tsd")/tailscale"
+  for c in "$p" "$tsd" "$HOME/.local/bin/tailscale" /usr/bin/tailscale /usr/sbin/tailscale /usr/local/bin/tailscale /snap/bin/tailscale \
            /var/packages/Tailscale/target/bin/tailscale /opt/tailscale/tailscale; do
-    if [ -n "$c" ] && [ -x "$c" ]; then TS=("$c"); return 0; fi
+    if [ -n "$c" ] && [ -x "$c" ]; then TS=("$c" "${sockarg[@]}"); return 0; fi
   done
   local ctr
   ctr=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk 'tolower($2) ~ /tailscale/ {print $1; exit}')
