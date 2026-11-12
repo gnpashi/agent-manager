@@ -217,3 +217,35 @@ def test_real_docker_duplicate_with_persona(token):
         for a in svc.all():
             svc.delete(a.id)
         db.close()
+
+
+def test_real_docker_openrouter_skill(token, monkeypatch):
+    from app.services import openrouter
+
+    monkeypatch.setattr(
+        openrouter,
+        "fetch_balance",
+        lambda k, m="": {"fetched_at": "t", "key": None, "account": None, "remaining": 3.5,
+                         "source": "this key's spending limit", "error": ""},  # fmt: skip
+    )
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-or", description="", provider="openrouter", model="openai/gpt-5.4",
+        api_key="sk-or-x", api_base="", telegram_token=token, allow_from=["42"],
+    )  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        path = "/root/.picoclaw/workspace/skills/openrouter-balance/SKILL.md"
+        skill = d.read_file(agent.container_id, path)
+        assert skill is not None and b"$3.50" in skill  # new nested folder created in the volume
+        svc.update(agent.id, {"provider": "deepseek", "model": "deepseek-chat"})
+        assert d.read_file(agent.container_id, path) is None  # removed when no longer on OpenRouter
+        assert d.read_file(agent.container_id, "/root/.picoclaw/workspace/AGENTS.md") is not None
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()

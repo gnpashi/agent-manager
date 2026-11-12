@@ -34,6 +34,7 @@ class AgentUpdate(BaseModel):
     telegram_token: str | None = None
     allow_from: list[str] | None = None
     exec_enabled: bool | None = None
+    openrouter_management_key: str | None = None  # None = keep, "" = remove
 
 
 class BatchItem(BaseModel):
@@ -99,6 +100,7 @@ class AgentOut(BaseModel):
     cpus: float
     api_key_masked: str
     telegram_token_masked: str
+    has_openrouter_management_key: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -122,6 +124,7 @@ class AgentOut(BaseModel):
             cpus=a.cpus,
             api_key_masked=crypto.mask(secrets.get("llm_api_key", "")) if secrets.get("llm_api_key") else "",
             telegram_token_masked=crypto.mask(secrets.get("telegram_token", "")),
+            has_openrouter_management_key=bool(secrets.get("openrouter_mgmt_key")),
             created_at=a.created_at,
             updated_at=a.updated_at,
         )

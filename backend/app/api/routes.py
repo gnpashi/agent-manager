@@ -184,6 +184,17 @@ def upgrade_agent(agent_id: str, body: UpgradeIn, bg: BackgroundTasks, svc: Agen
     return AgentOut.of(agent)
 
 
+@router.get("/agents/{agent_id}/balance", dependencies=[Depends(require_admin)])
+def agent_balance(agent_id: str, refresh: bool = False, svc: AgentService = Depends(service)):
+    from ..services import openrouter
+
+    agent = _call(svc.get, agent_id)
+    if not openrouter.is_openrouter(agent.provider, agent.api_base):
+        return {"applicable": False}
+    result = svc.refresh_balance(agent) if refresh or openrouter.cached(agent.id) is None else openrouter.cached(agent.id)
+    return {"applicable": True, **(result or {})}
+
+
 @router.get("/agents/{agent_id}/persona", dependencies=[Depends(require_admin)])
 def get_persona(agent_id: str, svc: AgentService = Depends(service)):
     return _call(svc.read_persona, agent_id)

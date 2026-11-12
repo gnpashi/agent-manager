@@ -11,6 +11,7 @@ from .. import crypto
 from ..models import Agent, AgentSecret, AgentStatus, Event
 from ..settings import get_settings
 from .docker_service import PICOCLAW_HOME, DockerService
+from . import openrouter
 from .notifier import notify
 from .picoclaw_config import PROVIDERS, AgentConfigInput, normalize_allow_entry, render_config
 from .telegram import TelegramError, check_token_format, get_bot_username
@@ -354,7 +355,8 @@ class AgentService:
             d.create_volume(agent.volume_name, agent.id)
             d.run_onboard(agent.image, agent.volume_name, agent.id)
             self._create_and_start(agent, agent.image, seed_files)
-            self._await_health(agent, "created")
+            if self._await_health(agent, "created"):
+                self._refresh_balance_quietly(agent)
         except Exception as e:  # noqa: BLE001 - surface any Docker error to the UI
             log.exception("provisioning %s failed", agent.name)
             self._set_error(agent, f"Provisioning failed: {e}")
@@ -463,6 +465,12 @@ class AgentService:
             agent.exec_enabled = bool(changes["exec_enabled"])
         if changes.get("api_key"):
             _set_secret(agent, "llm_api_key", changes["api_key"].strip())
+        if changes.get("openrouter_management_key") is not None:
+            mk = changes["openrouter_management_key"].strip()
+            if mk:
+                _set_secret(agent, "openrouter_mgmt_key", mk)
+            else:
+                agent.secrets = [s for s in agent.secrets if s.kind != "openrouter_mgmt_key"]
         if changes.get("telegram_token"):
             tok = changes["telegram_token"].strip()
             h = crypto.token_fingerprint(tok)
@@ -479,7 +487,44 @@ class AgentService:
             return agent
         self.docker.restart(cid)
         self._await_health(agent, "restarted")
+        self._refresh_balance_quietly(agent)
         return agent
+
+    # ---------- OpenRouter balance ----------
+    def refresh_balance(self, agent: Agent) -> dict | None:
+        """Fetch the balance and (re)write the agent's balance skill if it changed.
+        Removes the skill from agents that no longer use OpenRouter."""
+        if not agent.container_id or agent.status in (AgentStatus.CREATING, AgentStatus.DELETING):
+            return None
+        skill = f"{PICOCLAW_HOME}/{openrouter.SKILL_PATH}"
+        if not openrouter.is_openrouter(agent.provider, agent.api_base):
+            openrouter.forget(agent.id)
+            if self.docker.read_file(agent.container_id, skill) is not None:
+                self.docker.remove_path(agent.container_id, f"{PICOCLAW_HOME}/{openrouter.SKILL_DIR}")
+            return None
+        result = openrouter.fetch_balance(_secret(agent, "llm_api_key"), _secret(agent, "openrouter_mgmt_key"))
+        prev = openrouter.cached(agent.id)
+        if result["error"] and prev and prev.get("remaining") is not None and result["remaining"] is None:
+            # Transient failure: keep showing the last good figures to the agent.
+            result = {**prev, "error": result["error"], "stale_since": result["fetched_at"]}
+        openrouter.remember(agent.id, result)
+        content = openrouter.render_skill(result)
+        if self.docker.read_file(agent.container_id, skill) != content:
+            self.docker.write_files(agent.container_id, {openrouter.SKILL_PATH: content})
+        return result
+
+    def _refresh_balance_quietly(self, agent: Agent) -> None:
+        try:
+            self.refresh_balance(agent)
+        except Exception:  # noqa: BLE001 - never fail a create/update because of this
+            log.exception("balance refresh failed for %s", agent.name)
+
+    def refresh_all_balances(self) -> None:
+        for agent in self.all():
+            try:
+                self.refresh_balance(agent)
+            except Exception:  # noqa: BLE001
+                log.exception("balance refresh failed for %s", agent.name)
 
     # ---------- persona files ----------
     def _persona_path(self, name: str) -> str:

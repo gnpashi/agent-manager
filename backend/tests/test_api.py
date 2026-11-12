@@ -45,6 +45,13 @@ class FakeDocker:
     def _vol(self, cid):
         return self.volume_files[self.containers[cid]["volume"]]
 
+    def remove_path(self, cid, path):
+        rel = path.removeprefix("/root/.picoclaw/")
+        vol = self._vol(cid)
+        for k in [k for k in vol if k == rel or k.startswith(rel + "/")]:
+            del vol[k]
+        return True
+
     def export_volume(self, cid):
         import json as _j
 
@@ -534,3 +541,44 @@ def test_batch_errors_create_nothing(authed, fake, token, token2):
     many = [{"telegram_token": f"{100000000 + i}:AAManyFakeTokensForTests_abcdefghijk{i:02d}"} for i in range(get_settings().max_agents)]
     out = authed.post("/api/agents/batch", json={**body, "items": many}, headers=H).json()
     assert not out["ok"] and "limit" in out["error"]
+
+
+def test_openrouter_balance_skill(authed, fake, token, monkeypatch):
+    from app.services import openrouter
+
+    balance = {"v": 8.0}
+
+    def fake_fetch(api_key, management_key=""):
+        assert api_key == "sk-1234567890abcdef"
+        return {"fetched_at": "t", "key": {"limit": None, "limit_remaining": None}, "error": "",
+                "account": {"total_credits": 10.0, "total_usage": 10.0 - balance["v"], "remaining": balance["v"]},
+                "remaining": balance["v"], "source": "account credits"}  # fmt: skip
+
+    monkeypatch.setattr(openrouter, "fetch_balance", fake_fetch)
+    writes = []
+    orig = fake.write_files
+    fake.write_files = lambda cid, files: (writes.append(sorted(files)), orig(cid, files))
+
+    aid = authed.post("/api/agents", json=_body(token, provider="openrouter", model="openai/gpt-5.4"), headers=H).json()["id"]
+    skill_key = "workspace/skills/openrouter-balance/SKILL.md"
+    vol = fake.volume_files["picoclaw-bot-one-data"]
+    assert "$8.00" in vol[skill_key].decode()  # written right after creation
+
+    r = authed.get(f"/api/agents/{aid}/balance").json()
+    assert r["applicable"] and r["remaining"] == 8.0
+    n = sum(skill_key in w for w in writes)
+    authed.get(f"/api/agents/{aid}/balance?refresh=1")
+    assert sum(skill_key in w for w in writes) == n  # unchanged balance -> no rewrite
+    balance["v"] = 7.25
+    authed.get(f"/api/agents/{aid}/balance?refresh=1")
+    assert sum(skill_key in w for w in writes) == n + 1 and "$7.25" in vol[skill_key].decode()
+
+    # Management key is stored as a secret and never returned.
+    r = authed.patch(f"/api/agents/{aid}", json={"openrouter_management_key": "sk-or-mgmt-secret"}, headers=H)
+    assert r.json()["has_openrouter_management_key"] and "sk-or-mgmt-secret" not in r.text
+
+    # Switching away from OpenRouter removes the skill.
+    r = authed.patch(f"/api/agents/{aid}", json={"provider": "deepseek", "model": "deepseek-chat"}, headers=H)
+    assert r.status_code == 200
+    assert skill_key not in vol
+    assert authed.get(f"/api/agents/{aid}/balance").json() == {"applicable": False}

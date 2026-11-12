@@ -105,6 +105,15 @@ class DockerService:
     def write_files(self, container_id: str, files: dict[str, bytes], dest: str = PICOCLAW_HOME) -> None:
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
+            # Explicit parent directory entries, so nested paths (e.g. a new
+            # skills/<name>/SKILL.md) extract even when the folder is new.
+            dirs = sorted({"/".join(p.split("/")[:i]) for p in files for i in range(1, p.count("/") + 1)})
+            for d in dirs:
+                info = tarfile.TarInfo(d)
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                info.mtime = int(time.time())
+                tar.addfile(info)
             for path, data in files.items():
                 info = tarfile.TarInfo(path)
                 info.size = len(data)
@@ -134,6 +143,16 @@ class DockerService:
     def write_file(self, container_id: str, path: str, data: bytes) -> None:
         directory, _, name = path.rpartition("/")
         self.write_files(container_id, {name: data}, dest=directory or "/")
+
+    def remove_path(self, container_id: str, path: str) -> bool:
+        """Delete a path inside a running container. False if not possible."""
+        try:
+            c = self.client.containers.get(container_id)
+            if c.status != "running":
+                return False
+            return c.exec_run(["rm", "-rf", path]).exit_code == 0
+        except (NotFound, APIError):
+            return False
 
     def start(self, container_id: str) -> None:
         self.client.containers.get(container_id).start()

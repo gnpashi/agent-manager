@@ -4,5 +4,6 @@ FROM scratch
 ENV HOME=/root
 COPY picoclaw /usr/local/bin/picoclaw
 COPY picoclaw /usr/local/bin/wget
+COPY picoclaw /usr/local/bin/rm
 ENV PATH=/usr/local/bin
 ENTRYPOINT ["/usr/local/bin/picoclaw", "entrypoint"]

@@ -88,6 +88,24 @@ async def _backup_loop() -> None:
         await asyncio.to_thread(_backup_once)
 
 
+def _balances_once() -> None:
+    db = session_factory()()
+    try:
+        AgentService(db, docker_service()).refresh_all_balances()
+    finally:
+        db.close()
+
+
+async def _balance_loop(interval: int) -> None:
+    await asyncio.sleep(10)  # let the app settle after start
+    while True:
+        try:
+            await asyncio.to_thread(_balances_once)
+        except Exception:  # noqa: BLE001
+            log.exception("balance refresh failed")
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_engine()
@@ -96,6 +114,7 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(_reconcile_loop(get_settings().reconcile_interval)))
         if get_settings().backups_enabled:
             tasks.append(asyncio.create_task(_backup_loop()))
+        tasks.append(asyncio.create_task(_balance_loop(get_settings().balance_interval)))
     yield
     for t in tasks:
         t.cancel()

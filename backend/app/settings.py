@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     backup_keep: int = 14
     backup_max_upload_mb: int = 2048
 
+    # OpenRouter balance skill for agents that use OpenRouter
+    openrouter_api_base: str = "https://openrouter.ai/api/v1"
+    balance_interval: int = 300
+
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
 

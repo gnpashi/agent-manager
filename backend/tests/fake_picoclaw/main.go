@@ -22,6 +22,14 @@ func main() {
 	if name == "wget" {
 		os.Exit(wget(args))
 	}
+	if name == "rm" { // supports `rm -rf PATH...`
+		for _, a := range args {
+			if a != "-rf" && a != "-r" && a != "-f" {
+				must(os.RemoveAll(a))
+			}
+		}
+		return
+	}
 	if len(args) == 0 {
 		fmt.Println("usage: picoclaw onboard|gateway|entrypoint")
 		os.Exit(2)

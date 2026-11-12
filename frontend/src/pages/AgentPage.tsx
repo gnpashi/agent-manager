@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Agent, AgentEvent, BASE, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
+import { Agent, AgentEvent, BASE, Balance, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
 
 export default function AgentPage() {
@@ -16,6 +16,32 @@ export default function AgentPage() {
   const [versions, setVersions] = useState<Versions | null>(null);
   const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState(false);
+  const [balance, setBalance] = useState<Balance | null>(null);
+  const [balanceBusy, setBalanceBusy] = useState(false);
+  const isOpenRouter = agent ? agent.provider === "openrouter" || agent.api_base.includes("openrouter.ai") : false;
+
+  useEffect(() => {
+    if (!isOpenRouter) {
+      setBalance(null);
+      return;
+    }
+    const loadBalance = () => api.balance(id).then(setBalance).catch(() => {});
+    loadBalance();
+    const t = setInterval(loadBalance, 60_000);
+    return () => clearInterval(t);
+    // Re-fetch when the status changes, e.g. a new agent that just finished starting.
+  }, [id, isOpenRouter, agent?.status]);
+
+  async function refreshBalance() {
+    setBalanceBusy(true);
+    try {
+      setBalance(await api.balance(id, true));
+    } catch {
+      /* shown on next poll */
+    } finally {
+      setBalanceBusy(false);
+    }
+  }
 
   useEffect(() => {
     api.versions().then(setVersions).catch(() => {});
@@ -110,6 +136,9 @@ export default function AgentPage() {
       <ErrorBox error={error} />
       {agent.status_detail && <pre className="alert pre">{agent.status_detail}</pre>}
       {transitional && <div className="info">This agent is {agent.status}. This page refreshes automatically.</div>}
+      {isOpenRouter && balance?.error && balance.remaining == null && (
+        <div className="info">OpenRouter balance: {balance.error}</div>
+      )}
       {candidate && !transitional && (
         <div className="update-banner">
           <span>
@@ -136,6 +165,19 @@ export default function AgentPage() {
         <Stat label="Memory" value={s ? `${fmtBytes(s.memory_bytes)} / ${fmtBytes(s.memory_limit_bytes)}` : agent.mem_limit} />
         <Stat label="CPU" value={s ? `${s.cpu_percent.toFixed(1)}%` : `${agent.cpus} cores max`} />
         <Stat label="PicoClaw" value={tagOf(agent.image)} mono />
+        {isOpenRouter && (
+          <div className="stat card" title={balance?.error || (balance?.source ? `Limited by ${balance.source}` : "")}>
+            <div className="row between">
+              <span className="muted small">OpenRouter</span>
+              <button className="link small" disabled={balanceBusy} title="Refresh now" onClick={refreshBalance}>
+                {balanceBusy ? "…" : "↻"}
+              </button>
+            </div>
+            <div className={`stat-value ${balance?.remaining != null && balance.remaining < 1 ? "error-text" : ""}`}>
+              {balance?.remaining != null ? `$${balance.remaining.toFixed(2)} left` : balance ? "unavailable" : "…"}
+            </div>
+          </div>
+        )}
         <Stat label="Restarts" value={String(stats?.container?.restart_count ?? 0)} />
         <Stat label="Started" value={stats?.container?.started_at && agent.status === "running" ? fmtTime(stats.container.started_at) : "—"} />
       </div>
@@ -551,6 +593,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
     telegram_token: "",
     allow_from: agent.allow_from.join(", "),
     exec_enabled: agent.exec_enabled,
+    openrouter_management_key: "",
   });
 
   useEffect(() => {
@@ -577,10 +620,11 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
         telegram_token: f.telegram_token || null,
         allow_from: f.allow_from.split(/[\s,]+/).filter(Boolean),
         exec_enabled: f.exec_enabled,
+        openrouter_management_key: f.openrouter_management_key || null,
       });
       onSaved(a);
       setSaved(true);
-      setF((p) => ({ ...p, api_key: "", telegram_token: "" }));
+      setF((p) => ({ ...p, api_key: "", telegram_token: "", openrouter_management_key: "" }));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -622,6 +666,24 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
       <Field label="Allowed Telegram users">
         <input value={f.allow_from} onChange={set("allow_from")} required />
       </Field>
+      {(f.provider === "openrouter" || f.api_base.includes("openrouter.ai")) && (
+        <Field
+          label="OpenRouter management key (optional)"
+          hint={
+            "Only needed to show the account balance when this agent's key has no spending limit. " +
+            "Create one at openrouter.ai → Settings → Management keys." +
+            (agent.has_openrouter_management_key ? " A key is saved; leave empty to keep it." : "")
+          }
+        >
+          <input
+            type="password"
+            value={f.openrouter_management_key}
+            onChange={set("openrouter_management_key")}
+            autoComplete="off"
+            className="mono"
+          />
+        </Field>
+      )}
       <label className="check">
         <input type="checkbox" checked={f.exec_enabled} onChange={set("exec_enabled")} />
         <span>

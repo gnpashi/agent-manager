@@ -15,6 +15,7 @@ export type Agent = {
   cpus: number;
   api_key_masked: string;
   telegram_token_masked: string;
+  has_openrouter_management_key: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -72,6 +73,15 @@ export type BatchResult = {
   created?: Agent[];
 };
 
+export type Balance = {
+  applicable: boolean;
+  remaining?: number | null;
+  source?: string;
+  error?: string;
+  fetched_at?: string;
+  stale_since?: string;
+};
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -112,6 +122,8 @@ export const api = {
   remove: (id: string) => request<void>("DELETE", `/agents/${id}`),
   logs: (id: string, tail = 300) => request<{ logs: string }>("GET", `/agents/${id}/logs?tail=${tail}`),
   stats: (id: string) => request<Stats>("GET", `/agents/${id}/stats`),
+  balance: (id: string, refresh = false) =>
+    request<Balance>("GET", `/agents/${id}/balance${refresh ? "?refresh=1" : ""}`),
   persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
   savePersona: (id: string, name: string, content: string) =>
     request("PUT", `/agents/${id}/persona/${name}`, { content }),
