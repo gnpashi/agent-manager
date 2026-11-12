@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Agent, AgentEvent, BASE, Balance, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
+import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 
 export default function AgentPage() {
   const { id = "" } = useParams();
@@ -268,6 +269,7 @@ function DuplicateDialog({
   const [copyMemory, setCopyMemory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Errors>({});
   return (
     <div className="modal-backdrop" onClick={busy ? undefined : onCancel}>
       <form
@@ -275,8 +277,15 @@ function DuplicateDialog({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        noValidate
         onSubmit={async (e) => {
           e.preventDefault();
+          const errs = clean({ name: checkName(name), token: checkToken(token) });
+          setErrors(errs);
+          if (Object.keys(errs).length) {
+            focusFirstError();
+            return;
+          }
           setBusy(true);
           setError(null);
           try {
@@ -300,11 +309,11 @@ function DuplicateDialog({
           Copies the model, API key, allowed users and resources. The copy needs its own Telegram bot (create one with{" "}
           <span className="mono">@BotFather</span>).
         </p>
-        <Field label="New agent name">
-          <input value={name} onChange={(e) => setName(e.target.value)} required pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]" />
+        <Field label="New agent name" error={errors.name}>
+          <input value={name} onChange={(e) => setName(normalizeName(e.target.value))} autoCapitalize="none" autoCorrect="off" />
         </Field>
-        <Field label="New bot token">
-          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} required className="mono" autoComplete="off" placeholder="123456789:AA…" />
+        <Field label="New bot token" error={errors.token}>
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} className="mono" autoComplete="off" placeholder="123456789:AA…" />
         </Field>
         <Field label="API key (optional)" hint={`Leave empty to reuse ${agent.api_key_masked || "the same key"}.`}>
           <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="mono" autoComplete="off" />
@@ -583,6 +592,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
   const [meta, setMeta] = useState<Meta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({
     description: agent.description,
@@ -608,6 +618,17 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    const errs = clean({
+      model: required(f.model, "Enter the model name."),
+      allow_from: checkAllowFrom(f.allow_from),
+      telegram_token: checkToken(f.telegram_token, false),
+    });
+    setErrors(errs);
+    if (Object.keys(errs).length) {
+      setError("Please fix the highlighted fields.");
+      focusFirstError();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -633,7 +654,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
   }
 
   return (
-    <form className="card form" onSubmit={submit}>
+    <form className="card form" onSubmit={submit} noValidate>
       <p className="muted small">Saving rewrites the agent's config and restarts it (unless it is stopped).</p>
       <Field label="Description">
         <input value={f.description} onChange={set("description")} />
@@ -648,8 +669,8 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
             ))}
           </select>
         </Field>
-        <Field label="Model">
-          <input value={f.model} onChange={set("model")} className="mono" required />
+        <Field label="Model" error={errors.model}>
+          <input value={f.model} onChange={set("model")} className="mono" />
         </Field>
       </div>
       <Field label="API base URL (optional)">
@@ -659,12 +680,12 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
         <Field label="API key" hint={agent.api_key_masked ? `Current: ${agent.api_key_masked}. Leave empty to keep.` : "Leave empty to keep."}>
           <input type="password" value={f.api_key} onChange={set("api_key")} autoComplete="off" className="mono" />
         </Field>
-        <Field label="Telegram bot token" hint={`Current: ${agent.telegram_token_masked}. Leave empty to keep.`}>
+        <Field label="Telegram bot token" hint={`Current: ${agent.telegram_token_masked}. Leave empty to keep.`} error={errors.telegram_token}>
           <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" />
         </Field>
       </div>
-      <Field label="Allowed Telegram users">
-        <input value={f.allow_from} onChange={set("allow_from")} required />
+      <Field label="Allowed Telegram users" error={errors.allow_from}>
+        <input value={f.allow_from} onChange={set("allow_from")} />
       </Field>
       {(f.provider === "openrouter" || f.api_base.includes("openrouter.ai")) && (
         <Field

@@ -238,6 +238,15 @@ export default function BatchPage() {
           </button>
         </div>
         {result?.ok && checkedKey !== currentKey && <p className="small muted right">Something changed since the check. Check again.</p>}
+        {!canCreate && busy === null && !(result?.ok && checkedKey !== currentKey) && (
+          <p className="small muted right">
+            {lines.length === 0
+              ? "Paste at least one bot token to continue."
+              : !result || checkedKey !== currentKey
+                ? "Click Check first. Create is enabled once every line passes."
+                : "Fix the lines marked in red, then Check again."}
+          </p>
+        )}
       </div>
     </>
   );

@@ -1,4 +1,4 @@
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { Agent } from "./api";
 
 export function StatusBadge({ status }: { status: Agent["status"] }) {
@@ -11,16 +11,35 @@ export function StatusBadge({ status }: { status: Agent["status"] }) {
 }
 
 export function ErrorBox({ error }: { error: string | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Make sure a new error is seen, even if it appears below the fold on a phone.
+  useEffect(() => {
+    if (error) ref.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [error]);
   if (!error) return null;
-  return <div className="alert">{error}</div>;
+  return (
+    <div className="alert" role="alert" ref={ref}>
+      {error}
+    </div>
+  );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+export function Field({
+  label,
+  hint,
+  error,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  error?: string;
+  children: ReactNode;
+}) {
   return (
-    <label className="field">
+    <label className={`field ${error ? "has-error" : ""}`}>
       <span className="field-label">{label}</span>
       {children}
-      {hint && <span className="field-hint">{hint}</span>}
+      {error ? <span className="field-error">{error}</span> : hint && <span className="field-hint">{hint}</span>}
     </label>
   );
 }

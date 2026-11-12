@@ -133,6 +133,22 @@ def create_app():
     )
     app.include_router(router)
 
+    # Docker unreachable (daemon down, socket proxy stopped): say so instead of
+    # a bare "Internal Server Error".
+    from docker.errors import DockerException
+    from fastapi.responses import JSONResponse
+    from requests.exceptions import ConnectionError as RequestsConnectionError
+
+    async def _docker_down(request, exc):
+        log.error("Docker unreachable: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The server can't reach Docker right now. Check that Docker and the docker-proxy container are running."},
+        )
+
+    app.add_exception_handler(DockerException, _docker_down)
+    app.add_exception_handler(RequestsConnectionError, _docker_down)
+
     @app.get("/healthz")
     def healthz():
         return {"ok": True}

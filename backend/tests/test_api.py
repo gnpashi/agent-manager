@@ -582,3 +582,20 @@ def test_openrouter_balance_skill(authed, fake, token, monkeypatch):
     assert r.status_code == 200
     assert skill_key not in vol
     assert authed.get(f"/api/agents/{aid}/balance").json() == {"applicable": False}
+
+
+def test_docker_unreachable_gives_clear_503(monkeypatch):
+    from docker.errors import DockerException
+
+    from app.api import routes
+
+    routes._docker = None
+
+    def boom():
+        raise DockerException("Error while fetching server API version: connection refused")
+
+    monkeypatch.setattr(routes, "DockerService", boom)
+    with TestClient(create_app(), raise_server_exceptions=False) as c:
+        c.post("/api/login", json={"username": "admin", "password": "correct-horse-battery"})
+        r = c.get("/api/agents")
+        assert r.status_code == 503 and "can't reach Docker" in r.json()["detail"]
