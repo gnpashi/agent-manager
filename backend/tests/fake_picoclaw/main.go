@@ -6,7 +6,14 @@
 package main
 
 import (
+	"bufio"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"io"
+	"net"
+	"strings"
 	"fmt"
 	"net/http"
 	"os"
@@ -90,15 +97,22 @@ func gateway() {
 		} `json:"gateway"`
 	}
 	must(json.Unmarshal(data, &cfg))
-	tg := cfg.ChannelList["telegram"]
-	if cfg.Version != 3 || len(cfg.ModelList) == 0 || !tg.Enabled || tg.Settings.Token == "" || len(tg.AllowFrom) == 0 {
+	tg, hasTG := cfg.ChannelList["telegram"]
+	pico, hasPico := cfg.ChannelList["pico"]
+	tgOK := hasTG && tg.Enabled && tg.Settings.Token != "" && len(tg.AllowFrom) > 0
+	picoOK := hasPico && pico.Enabled && pico.Settings.Token != ""
+	if cfg.Version != 3 || len(cfg.ModelList) == 0 || (hasTG && !tgOK) || (!tgOK && !picoOK) {
 		fmt.Println("FATAL invalid config:", string(data))
 		os.Exit(1)
 	}
-	fmt.Printf("gateway starting model=%s telegram_allow_from=%v\n", cfg.ModelList[0].Model, tg.AllowFrom)
+	fmt.Printf("gateway starting model=%s telegram=%v telegram_allow_from=%v pico=%v\n",
+		cfg.ModelList[0].Model, tgOK, tg.AllowFrom, picoOK)
 	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, `{"status":"ok"}`)
 	})
+	if picoOK {
+		servePico(pico.Settings.Token)
+	}
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			fmt.Println("heartbeat", time.Now().UTC().Format(time.RFC3339))
@@ -121,5 +135,143 @@ func must(err error) {
 	if err != nil {
 		fmt.Println("FATAL", err)
 		os.Exit(1)
+	}
+}
+
+// ---- minimal pico channel (WebSocket, stdlib only) ----
+
+func servePico(token string) {
+	authed := func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+token }
+	http.HandleFunc("/pico/media/", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		fmt.Fprint(w, "hello from the agent\n")
+	})
+	http.HandleFunc("/pico/ws", func(w http.ResponseWriter, r *http.Request) {
+		if !authed(r) {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		hj, _ := w.(http.Hijacker)
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		h := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+			base64.StdEncoding.EncodeToString(h[:]))
+		rw.Flush()
+		session := r.URL.Query().Get("session_id")
+		fmt.Println("pico client connected session", session)
+		go picoLoop(conn, rw.Reader)
+	})
+}
+
+func wsRead(r *bufio.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	op := hdr[0] & 0x0f
+	n := uint64(hdr[1] & 0x7f)
+	if n == 126 {
+		var b [2]byte
+		io.ReadFull(r, b[:])
+		n = uint64(binary.BigEndian.Uint16(b[:]))
+	} else if n == 127 {
+		var b [8]byte
+		io.ReadFull(r, b[:])
+		n = binary.BigEndian.Uint64(b[:])
+	}
+	var mask [4]byte
+	if hdr[1]&0x80 != 0 {
+		io.ReadFull(r, mask[:])
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return 0, nil, err
+	}
+	if hdr[1]&0x80 != 0 {
+		for i := range buf {
+			buf[i] ^= mask[i%4]
+		}
+	}
+	return op, buf, nil
+}
+
+func wsWrite(c net.Conn, op byte, data []byte) {
+	h := []byte{0x80 | op}
+	switch {
+	case len(data) < 126:
+		h = append(h, byte(len(data)))
+	case len(data) < 65536:
+		h = append(h, 126, byte(len(data)>>8), byte(len(data)))
+	default:
+		h = append(h, 127)
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(len(data)))
+		h = append(h, b[:]...)
+	}
+	c.Write(append(h, data...))
+}
+
+func picoSend(c net.Conn, typ string, payload map[string]any) {
+	b, _ := json.Marshal(map[string]any{"type": typ, "timestamp": time.Now().UnixMilli(), "payload": payload})
+	wsWrite(c, 1, b)
+}
+
+func picoLoop(c net.Conn, r *bufio.Reader) {
+	defer c.Close()
+	n := 0
+	for {
+		op, data, err := wsRead(r)
+		if err != nil || op == 8 {
+			return
+		}
+		if op == 9 {
+			wsWrite(c, 10, data)
+			continue
+		}
+		if op != 1 {
+			continue
+		}
+		var msg struct {
+			Type    string         `json:"type"`
+			Payload map[string]any `json:"payload"`
+		}
+		if json.Unmarshal(data, &msg) != nil || msg.Type != "message.send" {
+			continue
+		}
+		content, _ := msg.Payload["content"].(string)
+		media, _ := msg.Payload["media"].([]any)
+		n++
+		id := fmt.Sprintf("reply-%d-%d", time.Now().UnixNano(), n)
+		picoSend(c, "typing.start", nil)
+		reply := "echo: " + strings.SplitN(content, "\n", 2)[0]
+		if len(media) > 0 {
+			reply += fmt.Sprintf(" | got %d image(s)", len(media))
+		}
+		// Prove uploaded files are really in the workspace.
+		for _, line := range strings.Split(content, "\n") {
+			if i := strings.Index(line, "uploads/"); i >= 0 {
+				p := strings.Fields(line[i:])[0]
+				if b, err := os.ReadFile(filepath.Join(home, "workspace", p)); err == nil {
+					reply += fmt.Sprintf(" | read %s: %q", p, strings.SplitN(string(b), "\n", 2)[0])
+				}
+			}
+		}
+		// Stream: create, then update with the full text.
+		picoSend(c, "message.create", map[string]any{"message_id": id, "content": "…"})
+		time.Sleep(150 * time.Millisecond)
+		picoSend(c, "message.update", map[string]any{"message_id": id, "content": reply})
+		if strings.Contains(content, "send me a file") {
+			picoSend(c, "message.create", map[string]any{
+				"message_id": id + "-file", "content": "Here is your file",
+				"attachments": []map[string]any{{"type": "file", "url": "/pico/media/ref-1", "filename": "report.txt", "content_type": "text/plain"}},
+			})
+		}
+		picoSend(c, "typing.stop", nil)
 	}
 }

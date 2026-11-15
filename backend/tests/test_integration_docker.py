@@ -249,3 +249,98 @@ def test_real_docker_openrouter_skill(token, monkeypatch):
         for a in svc.all():
             svc.delete(a.id)
         db.close()
+
+
+def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
+    import asyncio
+    import base64
+    import os
+
+    from app.services import chat as chat_mod
+    from app.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_files_dir", str(tmp_path / "chat-files"))
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-chat", description="", provider="deepseek", model="deepseek-chat",
+        api_key="sk-x", api_base="", telegram_token="", allow_from=[],
+    )  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        cfg = json.loads(d.read_file(agent.container_id, "/root/.picoclaw/config.json"))
+        assert list(cfg["channel_list"]) == ["pico"]  # no Telegram at all
+
+        up_txt = svc.upload_file(agent.id, "notes.txt", b"first line of notes\nsecond")
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        up_png = svc.upload_file(agent.id, "pic.png", png)
+        assert up_txt["path"] == "uploads/notes.txt" and up_png["content_type"] == "image/png"
+        assert svc.upload_file(agent.id, "notes.txt", b"again")["path"] == "uploads/notes-2.txt"
+
+        def resolve(aid):
+            s2 = session_factory()()
+            try:
+                return AgentService(s2, DockerService()).chat_endpoint(aid)
+            finally:
+                s2.close()
+
+        class Browser:
+            def __init__(self):
+                self.got = []
+
+            async def send_text(self, text):
+                self.got.append(json.loads(text))
+
+        async def run():
+            hub = chat_mod.ChatHub(resolve, DockerService)
+            b = Browser()
+            s = await hub.join(agent.id, "s1", b)
+            assert b.got[0] == {"type": "status", "payload": {"connected": True, "typing": False}}
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u1", "payload": {
+                "content": "hello", "files": [up_txt, up_png, {"path": "../config.json"}]}}))  # fmt: skip
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u2", "payload": {"content": "please send me a file"}}))
+            for _ in range(50):
+                if any(m["type"] == "message.create" and m["payload"].get("attachments") for m in b.got):
+                    break
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(0.3)
+            await hub.drop_agent(agent.id)
+            return b.got
+
+        got = asyncio.run(run())
+        updates = [m["payload"]["content"] for m in got if m["type"] == "message.update"]
+        assert any(u.startswith("echo: hello") for u in updates), got
+        first = next(u for u in updates if u.startswith("echo: hello"))
+        assert "got 1 image(s)" in first  # the PNG went inline to the model
+        assert 'read uploads/notes.txt: "first line of notes"' in first  # the file is in the workspace
+        assert "config.json" not in first  # the ../ path was dropped
+        assert {"typing.start", "typing.stop", "user.message"} <= {m["type"] for m in got}
+
+        att = next(m for m in got if m["type"] == "message.create" and m["payload"].get("attachments"))["payload"]["attachments"][0]
+        assert att["url"].startswith(f"api/agents/{agent.id}/chat/files/") and att["filename"] == "report.txt"
+        stored = att["url"].rsplit("/", 1)[1]
+        with open(os.path.join(chat_mod.chat_files_dir(agent.id), stored)) as f:
+            assert f.read() == "hello from the agent\n"  # kept by the manager
+
+        hist = chat_mod.history(agent.id, "s1")
+        assert (hist[0]["role"], hist[0]["content"]) == ("user", "hello")  # stored as typed, without the file note
+        assert any(h["role"] == "agent" and h["content"].startswith("echo: hello") for h in hist)  # final streamed text
+        assert any(h["role"] == "agent" and h["attachments"] for h in hist)
+        assert hist[0]["attachments"][0]["filename"] == "notes.txt"
+        assert chat_mod.sessions(agent.id)[0]["title"] == "hello"
+
+        files = {f["path"] for f in svc.list_files(agent.id)}
+        assert {"uploads/notes.txt", "uploads/notes-2.txt", "uploads/pic.png", "AGENTS.md"} <= files
+        assert svc.read_workspace_file(agent.id, "uploads/notes.txt")[1].startswith(b"first line")
+        svc.delete_file(agent.id, "uploads/notes-2.txt")
+        assert "uploads/notes-2.txt" not in {f["path"] for f in svc.list_files(agent.id)}
+        with pytest.raises(Exception):
+            svc.read_workspace_file(agent.id, "../config.json")
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()
+    assert chat_mod.history(agent.id, "s1") == []  # transcript removed with the agent

@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
@@ -371,6 +372,156 @@ def restore_backup(name: str, body: RestoreIn, db: Session = Depends(get_db)):
 def picoclaw_versions():
     s = get_settings()
     return {"default_image": s.picoclaw_image, "latest": releases.latest_release()}
+
+
+# ---------- web chat ----------
+_hub = None
+
+
+def chat_hub():
+    global _hub
+    if _hub is None:
+        from ..services.chat import ChatHub
+
+        def resolve(agent_id: str):
+            db = session_factory()()
+            try:
+                return AgentService(db, docker_service()).chat_endpoint(agent_id)
+            finally:
+                db.close()
+
+        _hub = ChatHub(resolve, docker_service)
+    return _hub
+
+
+SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+@router.get("/agents/{agent_id}/chat/sessions", dependencies=[Depends(require_admin)])
+def chat_sessions(agent_id: str, svc: AgentService = Depends(service)):
+    from ..services import chat
+
+    _call(svc.get, agent_id)
+    return chat.sessions(agent_id)
+
+
+@router.get("/agents/{agent_id}/chat/history", dependencies=[Depends(require_admin)])
+def chat_history(agent_id: str, session_id: str, svc: AgentService = Depends(service)):
+    from ..services import chat
+
+    _call(svc.get, agent_id)
+    if not SESSION_RE.match(session_id):
+        raise HTTPException(400, "Invalid session id")
+    return chat.history(agent_id, session_id)
+
+
+@router.post("/agents/{agent_id}/chat/enable", response_model=AgentOut, dependencies=[Depends(require_admin)])
+async def enable_chat(agent_id: str, db: Session = Depends(get_db)):
+    svc = AgentService(db, docker_service())
+    agent = await asyncio.to_thread(_call, svc.enable_chat, agent_id)
+    await chat_hub().drop_agent(agent_id)
+    return AgentOut.of(agent)
+
+
+async def _read_body(request: Request, limit_mb: int) -> bytes:
+    limit = limit_mb * 1024 * 1024
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(413, f"File too large (max {limit_mb} MB)")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/agents/{agent_id}/files/upload", dependencies=[Depends(require_admin)])
+async def upload_file(agent_id: str, request: Request, filename: str, folder: str = "uploads", db: Session = Depends(get_db)):
+    if not re.match(r"^[A-Za-z0-9_-]{1,40}$", folder):
+        raise HTTPException(400, "Invalid folder")
+    data = await _read_body(request, get_settings().chat_upload_max_mb)
+    svc = AgentService(db, docker_service())
+    return await asyncio.to_thread(_call, svc.upload_file, agent_id, filename, data, folder)
+
+
+@router.get("/agents/{agent_id}/files", dependencies=[Depends(require_admin)])
+def list_files(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.list_files, agent_id)
+
+
+@router.get("/agents/{agent_id}/files/download", dependencies=[Depends(require_admin)])
+def download_file(agent_id: str, path: str, inline: bool = False, svc: AgentService = Depends(service)):
+    import mimetypes
+    from urllib.parse import quote
+
+    name, data = _call(svc.read_workspace_file, agent_id, path)
+    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    # Only images are shown inline; everything else downloads (never render HTML/SVG from the agent).
+    show = inline and ctype in ("image/png", "image/jpeg", "image/gif", "image/webp")
+    disp = "inline" if show else "attachment"
+    return Response(
+        data,
+        media_type=ctype if show else "application/octet-stream",
+        headers={
+            "Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
+    )
+
+
+@router.delete("/agents/{agent_id}/files", status_code=204, dependencies=[Depends(require_admin)])
+def delete_file(agent_id: str, path: str, svc: AgentService = Depends(service)):
+    _call(svc.delete_file, agent_id, path)
+    return Response(status_code=204)
+
+
+@router.get("/agents/{agent_id}/chat/files/{stored}", dependencies=[Depends(require_admin)])
+def chat_file(agent_id: str, stored: str, inline: bool = False, svc: AgentService = Depends(service)):
+    import mimetypes
+    import os
+    from urllib.parse import quote
+
+    from ..services.chat import chat_files_dir
+
+    _call(svc.get, agent_id)
+    if not re.match(r"^[0-9a-f]{12}-[A-Za-z0-9._ -]{1,120}$", stored):
+        raise HTTPException(404, "Not found")
+    path = os.path.join(chat_files_dir(agent_id), stored)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "File no longer available")
+    name = stored[13:]
+    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    show = inline and ctype in ("image/png", "image/jpeg", "image/gif", "image/webp")
+    return FileResponse(
+        path,
+        media_type=ctype if show else "application/octet-stream",
+        headers={
+            "Content-Disposition": f"{'inline' if show else 'attachment'}; filename*=UTF-8''{quote(name)}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
+    )
+
+
+@router.websocket("/agents/{agent_id}/chat/ws")
+async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = "web"):
+    if not ws_admin(ws):
+        await ws.close(code=4401)
+        return
+    if not SESSION_RE.match(session_id):
+        await ws.close(code=4400)
+        return
+    await ws.accept()
+    hub = chat_hub()
+    s = await hub.join(agent_id, session_id, ws)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            await hub.from_browser(s, raw)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        hub.leave(s, ws)
 
 
 @router.get("/events", response_model=list[EventOut], dependencies=[Depends(require_admin)])

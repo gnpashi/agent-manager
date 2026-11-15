@@ -1,5 +1,7 @@
 """API tests with Docker replaced by an in-memory fake."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -599,3 +601,59 @@ def test_docker_unreachable_gives_clear_503(monkeypatch):
         c.post("/api/login", json={"username": "admin", "password": "correct-horse-battery"})
         r = c.get("/api/agents")
         assert r.status_code == 503 and "can't reach Docker" in r.json()["detail"]
+
+
+def test_agent_without_telegram(authed, fake, token):
+    body = {"name": "web-only", "provider": "deepseek", "model": "deepseek-chat", "api_key": "sk-1234567890abcdef"}
+    r = authed.post("/api/agents", json=body, headers=H)
+    assert r.status_code == 202, r.text
+    a = r.json()
+    assert not a["telegram_enabled"] and a["chat_enabled"] and a["telegram_token_masked"] == ""
+    cfg = json.loads(fake.files[[c for c, v in fake.containers.items() if v["agent_id"] == a["id"]][0]]["config.json"])
+    assert list(cfg["channel_list"]) == ["pico"] and cfg["channel_list"]["pico"]["settings"]["token"]
+    assert authed.get(f"/api/agents/{a['id']}").json()["status"] == "running"
+
+    # A second web-only agent doesn't clash on the (unique) token-hash column.
+    r = authed.post("/api/agents", json={**body, "name": "web-only-2"}, headers=H)
+    assert r.status_code == 202, r.text
+
+    # Connect a bot later: allowed users become required.
+    r = authed.patch(f"/api/agents/{a['id']}", json={"telegram_token": token}, headers=H)
+    assert r.status_code == 400 and "allowed" in r.json()["detail"]
+    r = authed.patch(f"/api/agents/{a['id']}", json={"telegram_token": token, "allow_from": ["42"]}, headers=H)
+    assert r.status_code == 200 and r.json()["telegram_enabled"]
+    cid = [c for c, v in fake.containers.items() if v["agent_id"] == a["id"]][0]
+    assert set(json.loads(fake.files[cid]["config.json"])["channel_list"]) == {"telegram", "pico"}
+
+    # ...and disconnect it again; the token is free for another agent afterwards.
+    r = authed.patch(f"/api/agents/{a['id']}", json={"remove_telegram": True}, headers=H)
+    assert r.status_code == 200 and not r.json()["telegram_enabled"]
+    assert list(json.loads(fake.files[cid]["config.json"])["channel_list"]) == ["pico"]
+    r = authed.post("/api/agents", json=_body(token, name="takes-token"), headers=H)
+    assert r.status_code == 202, r.text
+
+
+def test_batch_and_duplicate_without_telegram(authed, fake, token):
+    out = authed.post(
+        "/api/agents/batch",
+        json={
+            "provider": "deepseek", "model": "deepseek-chat", "api_key": "sk-batch-0000",
+            "items": [{"line": 1, "name": "helper-a"}, {"line": 2}],
+        },
+        headers=H,
+    ).json()  # fmt: skip
+    assert out["ok"], out
+    assert [i["name"] for i in out["items"]] == ["helper-a", "agent-1"]
+    a = next(x for x in authed.get("/api/agents").json() if x["name"] == "helper-a")
+    assert not a["telegram_enabled"] and a["chat_enabled"]
+    r = authed.post(f"/api/agents/{a['id']}/duplicate", json={"name": "helper-b"}, headers=H)
+    assert r.status_code == 202 and not r.json()["telegram_enabled"]
+
+    # Mixing in a Telegram line requires allowed users again.
+    out = authed.post(
+        "/api/agents/batch",
+        json={"provider": "deepseek", "model": "deepseek-chat", "api_key": "sk-x0000",
+              "items": [{"name": "c-one"}, {"telegram_token": token}]},
+        headers=H,
+    ).json()  # fmt: skip
+    assert not out["ok"] and "allowed" in out["error"].lower()

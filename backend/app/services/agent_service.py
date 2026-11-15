@@ -2,6 +2,7 @@
 
 import logging
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -90,17 +91,34 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
         allow_from=agent.allow_from,
         api_base=agent.api_base,
         exec_enabled=agent.exec_enabled,
+        pico_token=_secret(agent, "pico_token"),
     )
     return {"config.json": render_config(cfg), ".security.yml": SECURITY_YML}
 
 
-def _clean_allow_from(values: list[str]) -> list[str]:
+def _no_telegram_hash(agent_id: str) -> str:
+    """Placeholder for the (unique, non-null) token hash column on agents
+    without a Telegram bot."""
+    return f"none:{agent_id}"
+
+
+def has_telegram(agent: Agent) -> bool:
+    return bool(_secret(agent, "telegram_token"))
+
+
+def _new_pico_token() -> str:
+    import secrets as _s
+
+    return _s.token_urlsafe(32)
+
+
+def _clean_allow_from(values: list[str], required: bool = True) -> list[str]:
     out = []
-    for v in values:
+    for v in values or []:
         v = normalize_allow_entry(v)
         if v and v not in out:
             out.append(v)
-    if not out:
+    if not out and required:
         raise AgentError("At least one allowed Telegram user ID or username is required")
     return out
 
@@ -172,12 +190,19 @@ class AgentService:
         self._validate_common(provider, model)
         if not api_key.strip() and provider != "ollama":
             raise AgentError("API key is required")
-        allow_from = _clean_allow_from(allow_from)
-        token_hash = crypto.token_fingerprint(telegram_token)
-        self._check_token_unique(token_hash)
-        bot_username = get_bot_username(telegram_token)
+        telegram_token = (telegram_token or "").strip()
+        agent_id = str(uuid.uuid4())
+        if telegram_token:
+            allow_from = _clean_allow_from(allow_from)
+            token_hash = crypto.token_fingerprint(telegram_token)
+            self._check_token_unique(token_hash)
+            bot_username = get_bot_username(telegram_token)
+        else:  # web chat only
+            allow_from = _clean_allow_from(allow_from, required=False)
+            token_hash, bot_username = _no_telegram_hash(agent_id), ""
 
         agent = Agent(
+            id=agent_id,
             name=name,
             description=description.strip(),
             status=AgentStatus.CREATING,
@@ -195,7 +220,9 @@ class AgentService:
         )
         agent.volume_name = f"picoclaw-{name}-data"
         _set_secret(agent, "llm_api_key", api_key.strip())
-        _set_secret(agent, "telegram_token", telegram_token.strip())
+        if telegram_token:
+            _set_secret(agent, "telegram_token", telegram_token)
+        _set_secret(agent, "pico_token", _new_pico_token())
         self.db.add(agent)
         _event(self.db, agent, "create_requested", f"{provider}/{model}")
         self.db.commit()
@@ -248,9 +275,10 @@ class AgentService:
             self._validate_common(settings["provider"], settings["model"])
             if not key and settings["provider"] != "ollama":
                 raise AgentError("API key is required")
-            settings["allow_from"] = _clean_allow_from(settings["allow_from"])
+            needs_telegram = any((it.get("telegram_token") or "").strip() for it in items)
+            settings["allow_from"] = _clean_allow_from(settings["allow_from"], required=needs_telegram)
             if not items:
-                raise AgentError("Add at least one bot token")
+                raise AgentError("Add at least one line")
             existing = self.all()
             if len(existing) + len(items) > self.s.max_agents:
                 raise AgentError(
@@ -268,13 +296,15 @@ class AgentService:
             out["items"].append(row)
             token = (it.get("telegram_token") or "").strip()
             try:
-                check_token_format(token)
-                h = crypto.token_fingerprint(token)
-                if h in seen_tokens:
-                    raise AgentError("Same bot token appears twice in this batch")
-                seen_tokens.add(h)
-                self._check_token_unique(h)
-                row["bot_username"] = get_bot_username(token)
+                h = ""
+                if token:  # no token = web chat only
+                    check_token_format(token)
+                    h = crypto.token_fingerprint(token)
+                    if h in seen_tokens:
+                        raise AgentError("Same bot token appears twice in this batch")
+                    seen_tokens.add(h)
+                    self._check_token_unique(h)
+                    row["bot_username"] = get_bot_username(token)
                 explicit = (it.get("name") or "").strip().lower()
                 if explicit:
                     if not NAME_RE.match(explicit):
@@ -320,7 +350,9 @@ class AgentService:
         s = plan["settings"]
         agents = []
         for row in plan["items"]:
+            agent_id = str(uuid.uuid4())
             agent = Agent(
+                id=agent_id,
                 name=row["name"],
                 description=s["description"],
                 status=AgentStatus.CREATING,
@@ -330,14 +362,16 @@ class AgentService:
                 model=s["model"],
                 api_base=s["api_base"],
                 telegram_bot_username=row["bot_username"],
-                telegram_token_hash=row["_hash"],
+                telegram_token_hash=row["_hash"] or _no_telegram_hash(agent_id),
                 allow_from=s["allow_from"],
                 exec_enabled=s["exec_enabled"],
                 mem_limit=s["mem_limit"],
                 cpus=s["cpus"],
             )
             _set_secret(agent, "llm_api_key", plan["api_key"])
-            _set_secret(agent, "telegram_token", row["_token"])
+            if row["_token"]:
+                _set_secret(agent, "telegram_token", row["_token"])
+            _set_secret(agent, "pico_token", _new_pico_token())
             self.db.add(agent)
             _event(self.db, agent, "create_requested", f"{s['provider']}/{s['model']} (batch)")
             agents.append(agent)
@@ -459,8 +493,6 @@ class AgentService:
             agent.description = changes["description"].strip()
         if changes.get("api_base") is not None:
             agent.api_base = changes["api_base"].strip()
-        if changes.get("allow_from") is not None:
-            agent.allow_from = _clean_allow_from(changes["allow_from"])
         if changes.get("exec_enabled") is not None:
             agent.exec_enabled = bool(changes["exec_enabled"])
         if changes.get("api_key"):
@@ -471,13 +503,23 @@ class AgentService:
                 _set_secret(agent, "openrouter_mgmt_key", mk)
             else:
                 agent.secrets = [s for s in agent.secrets if s.kind != "openrouter_mgmt_key"]
-        if changes.get("telegram_token"):
+        if changes.get("remove_telegram"):
+            agent.secrets = [s for s in agent.secrets if s.kind != "telegram_token"]
+            agent.telegram_bot_username = ""
+            agent.telegram_token_hash = _no_telegram_hash(agent.id)
+        elif changes.get("telegram_token"):
             tok = changes["telegram_token"].strip()
+            check_token_format(tok)
             h = crypto.token_fingerprint(tok)
             self._check_token_unique(h, exclude_id=agent.id)
             agent.telegram_bot_username = get_bot_username(tok)
             agent.telegram_token_hash = h
             _set_secret(agent, "telegram_token", tok)
+        # Allowed users only matter (and are only required) when a bot is connected.
+        if changes.get("allow_from") is not None:
+            agent.allow_from = _clean_allow_from(changes["allow_from"], required=has_telegram(agent))
+        elif has_telegram(agent) and not agent.allow_from:
+            raise AgentError("At least one allowed Telegram user ID or username is required")
         _event(self.db, agent, "updated", ", ".join(k for k, v in changes.items() if v is not None))
         self.db.commit()
 
@@ -525,6 +567,114 @@ class AgentService:
                 self.refresh_balance(agent)
             except Exception:  # noqa: BLE001
                 log.exception("balance refresh failed for %s", agent.name)
+
+    # ---------- web chat ----------
+    def chat_endpoint(self, agent_id: str) -> tuple[str, str, str]:
+        """(address on the chat network, pico token, container id) for the chat hub."""
+        from .chat import ChatUnavailable
+
+        agent = self.db.get(Agent, agent_id)
+        if agent is None:
+            raise ChatUnavailable("Agent not found")
+        token = _secret(agent, "pico_token")
+        if not token:
+            raise ChatUnavailable("Chat is not enabled for this agent yet")
+        if not agent.container_id or agent.status not in (AgentStatus.RUNNING, AgentStatus.ERROR):
+            raise ChatUnavailable(f"The agent is {agent.status}")
+        addr = self.docker.chat_address(agent.container_id)
+        if not addr:
+            # Older containers: attach them to the chat network on first use.
+            self.docker.connect_chat(agent.container_id)
+            addr = self.docker.chat_address(agent.container_id)
+        if not addr:
+            raise ChatUnavailable("The agent is not reachable on the chat network")
+        return addr, token, agent.container_id
+
+    def enable_chat(self, agent_id: str) -> Agent:
+        """Turn on the pico channel for an agent created before web chat existed.
+        Rewrites its config and restarts it."""
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        if not _secret(agent, "pico_token"):
+            _set_secret(agent, "pico_token", _new_pico_token())
+            _event(self.db, agent, "chat_enabled")
+            self.db.commit()
+        self.docker.connect_chat(cid)
+        self.docker.write_files(cid, _config_files(agent))
+        if agent.status != AgentStatus.STOPPED:
+            self.docker.restart(cid)
+            self._await_health(agent, "restarted")
+        return agent
+
+    # ---------- workspace files ----------
+    def _workspace_path(self, rel: str) -> str:
+        rel = (rel or "").strip().lstrip("/")
+        parts = [p for p in rel.split("/") if p not in ("", ".")]
+        if not parts or any(p == ".." for p in parts):
+            raise AgentError("Invalid path", 400)
+        return f"{WORKSPACE}/{'/'.join(parts)}"
+
+    def list_files(self, agent_id: str, limit: int = 2000) -> list[dict]:
+        import io
+        import tarfile
+
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        raw = self.docker.get_archive(cid, WORKSPACE)
+        out = []
+        with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+            for m in tar:
+                if not m.isfile():
+                    continue
+                rel = m.name.split("/", 1)[1] if "/" in m.name else m.name  # strip "workspace/"
+                out.append({"path": rel, "size": m.size, "modified": int(m.mtime)})
+                if len(out) >= limit:
+                    break
+        return sorted(out, key=lambda f: f["modified"], reverse=True)
+
+    def read_workspace_file(self, agent_id: str, rel: str) -> tuple[str, bytes]:
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        data = self.docker.read_file(cid, self._workspace_path(rel))
+        if data is None:
+            raise AgentError("File not found", 404)
+        return rel.rsplit("/", 1)[-1], data
+
+    def upload_file(self, agent_id: str, filename: str, data: bytes, folder: str = "uploads") -> dict:
+        import mimetypes
+
+        from .chat import safe_filename
+
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        if len(data) > self.s.chat_upload_max_mb * 1024 * 1024:
+            raise AgentError(f"File too large (max {self.s.chat_upload_max_mb} MB)", 413)
+        name = safe_filename(filename)
+        stem, dot, ext = name.rpartition(".")
+        if not dot:
+            stem, ext = name, ""
+        rel, n = f"{folder}/{name}", 2
+        while self.docker.read_file(cid, self._workspace_path(rel)) is not None:
+            rel = f"{folder}/{stem}-{n}{'.' + ext if ext else ''}"
+            n += 1
+        self.docker.write_files(cid, {f"workspace/{rel}": data})
+        _event(self.db, agent, "file_uploaded", rel)
+        self.db.commit()
+        return {
+            "path": rel,
+            "name": rel.rsplit("/", 1)[-1],
+            "size": len(data),
+            "content_type": mimetypes.guess_type(name)[0] or "application/octet-stream",
+        }
+
+    def delete_file(self, agent_id: str, rel: str) -> None:
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        path = self._workspace_path(rel)
+        if not self.docker.remove_path(cid, path):
+            raise AgentError("Could not delete the file (is the agent running?)", 409)
+        _event(self.db, agent, "file_deleted", rel)
+        self.db.commit()
 
     # ---------- persona files ----------
     def _persona_path(self, name: str) -> str:
@@ -650,6 +800,9 @@ class AgentService:
         self.db.delete(agent)
         self.db.add(Event(agent_id=aid, agent_name=name, action="deleted"))
         self.db.commit()
+        from .chat import delete_agent_chat
+
+        delete_agent_chat(aid)
 
     # ---------- reconcile ----------
     def reconcile(self) -> dict:

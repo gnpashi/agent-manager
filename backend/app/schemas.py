@@ -11,15 +11,15 @@ class LoginIn(BaseModel):
     password: str
 
 
-class AgentCreate(BaseModel):
+class AgentCreate(BaseModel):  # telegram_token "" = web chat only
     name: str = Field(min_length=3, max_length=32)
     description: str = ""
     provider: str
     model: str
     api_key: str = ""
     api_base: str = ""
-    telegram_token: str
-    allow_from: list[str]
+    telegram_token: str = ""
+    allow_from: list[str] = []
     exec_enabled: bool = False
     mem_limit: str | None = Field(default=None, pattern=r"^\d+[mg]$")
     cpus: float | None = Field(default=None, gt=0, le=4)
@@ -35,12 +35,13 @@ class AgentUpdate(BaseModel):
     allow_from: list[str] | None = None
     exec_enabled: bool | None = None
     openrouter_management_key: str | None = None  # None = keep, "" = remove
+    remove_telegram: bool = False
 
 
 class BatchItem(BaseModel):
     line: int | None = None
     name: str = ""
-    telegram_token: str
+    telegram_token: str = ""
 
 
 class BatchIn(BaseModel):
@@ -63,7 +64,7 @@ class BatchIn(BaseModel):
 
 class DuplicateIn(BaseModel):
     name: str
-    telegram_token: str
+    telegram_token: str = ""
     api_key: str = ""
     copy_persona: bool = True
     copy_memory: bool = False
@@ -101,6 +102,8 @@ class AgentOut(BaseModel):
     api_key_masked: str
     telegram_token_masked: str
     has_openrouter_management_key: bool = False
+    telegram_enabled: bool = False
+    chat_enabled: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -123,8 +126,10 @@ class AgentOut(BaseModel):
             mem_limit=a.mem_limit,
             cpus=a.cpus,
             api_key_masked=crypto.mask(secrets.get("llm_api_key", "")) if secrets.get("llm_api_key") else "",
-            telegram_token_masked=crypto.mask(secrets.get("telegram_token", "")),
+            telegram_token_masked=crypto.mask(secrets.get("telegram_token", "")) if secrets.get("telegram_token") else "",
             has_openrouter_management_key=bool(secrets.get("openrouter_mgmt_key")),
+            telegram_enabled=bool(secrets.get("telegram_token")),
+            chat_enabled=bool(secrets.get("pico_token")),
             created_at=a.created_at,
             updated_at=a.updated_at,
         )

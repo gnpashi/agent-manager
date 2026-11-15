@@ -22,6 +22,47 @@ class DockerService:
         self.s = get_settings()
 
     # ---------- setup ----------
+    def ensure_chat_network(self) -> None:
+        """Internal bridge (no route out) shared by the agents and the manager, so
+        the manager can reach each agent's pico chat endpoint. The agents' egress
+        network stays separate."""
+        try:
+            net = self.client.networks.get(self.s.chat_network)
+        except NotFound:
+            net = self.client.networks.create(
+                self.s.chat_network, driver="bridge", internal=True, labels={LABEL: "true"}
+            )
+        me = self._own_container()
+        if me is not None:
+            net.reload()
+            if me.id not in {c.id for c in net.containers}:
+                net.connect(me)
+
+    def _own_container(self):
+        """The manager's own container when it runs in Docker, else None."""
+        import socket
+
+        try:
+            return self.client.containers.get(socket.gethostname())
+        except (NotFound, APIError):
+            return None
+
+    def connect_chat(self, container_id: str) -> None:
+        self.ensure_chat_network()
+        net = self.client.networks.get(self.s.chat_network)
+        c = self.client.containers.get(container_id)
+        if self.s.chat_network not in c.attrs["NetworkSettings"]["Networks"]:
+            net.connect(c)
+
+    def chat_address(self, container_id: str) -> str | None:
+        """IP of the agent on the chat network (None if not attached/running)."""
+        try:
+            c = self.client.containers.get(container_id)
+        except NotFound:
+            return None
+        n = c.attrs["NetworkSettings"]["Networks"].get(self.s.chat_network) or {}
+        return n.get("IPAddress") or None
+
     def ensure_network(self) -> None:
         try:
             self.client.networks.get(self.s.agent_network)
@@ -100,6 +141,7 @@ class DockerService:
             },
             log_config={"type": "json-file", "config": {"max-size": "5m", "max-file": "2"}},
         )
+        self.connect_chat(c.id)
         return c.id
 
     def write_files(self, container_id: str, files: dict[str, bytes], dest: str = PICOCLAW_HOME) -> None:
@@ -122,6 +164,10 @@ class DockerService:
                 tar.addfile(info, io.BytesIO(data))
         buf.seek(0)
         self.client.containers.get(container_id).put_archive(dest, buf.getvalue())
+
+    def get_archive(self, container_id: str, path: str) -> bytes:
+        stream, _ = self.client.containers.get(container_id).get_archive(path)
+        return b"".join(stream)
 
     def put_archive(self, container_id: str, path: str, data: bytes) -> None:
         self.client.containers.get(container_id).put_archive(path, data)

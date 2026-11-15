@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     # Agent containers
     picoclaw_image: str = "ghcr.io/sipeed/picoclaw:v0.3.1"
     agent_network: str = "picoclaw-agents"
+    # Internal network (no internet) the manager uses to reach each agent's chat port.
+    chat_network: str = "picoclaw-chat"
+    # Where files the agents send in chat are kept (PicoClaw deletes its copy after ~30 min).
+    chat_files_dir: str = "./data/chat-files"
+    chat_upload_max_mb: int = 25
     max_agents: int = 15
     agent_mem_limit: str = "128m"
     agent_cpus: float = 0.5

@@ -31,10 +31,11 @@ class AgentConfigInput:
     provider: str
     model: str
     api_key: str
-    telegram_token: str
+    telegram_token: str  # "" = no Telegram bot (web chat only)
     allow_from: list[str]
     api_base: str = ""
     exec_enabled: bool = False
+    pico_token: str = ""  # enables the built-in "pico" WebSocket channel used by the web chat
     extra_tools: dict = field(default_factory=dict)
 
 
@@ -59,6 +60,34 @@ def build_config(cfg: AgentConfigInput) -> dict:
     if cfg.api_base:
         model_entry["api_base"] = cfg.api_base
 
+    channels: dict = {}
+    if cfg.telegram_token:
+        channels["telegram"] = {
+            "enabled": True,
+            "type": "telegram",
+            "allow_from": [e for e in (normalize_allow_entry(x) for x in cfg.allow_from) if e],
+            "settings": {
+                "token": cfg.telegram_token,
+                "streaming": {"enabled": True},
+            },
+        }
+    if cfg.pico_token:
+        # Reached only by the manager over the internal chat network, with this token.
+        channels["pico"] = {
+            "enabled": True,
+            "type": "pico",
+            "allow_from": ["*"],
+            "settings": {
+                "token": cfg.pico_token,
+                "allow_token_query": False,
+                "allow_origins": [],
+                "streaming": {"enabled": True},
+                "ping_interval": 30,
+                "read_timeout": 90,
+                "max_connections": 20,
+            },
+        }
+
     return {
         "version": CONFIG_VERSION,
         "agents": {
@@ -69,17 +98,7 @@ def build_config(cfg: AgentConfigInput) -> dict:
             }
         },
         "model_list": [model_entry],
-        "channel_list": {
-            "telegram": {
-                "enabled": True,
-                "type": "telegram",
-                "allow_from": [e for e in (normalize_allow_entry(x) for x in cfg.allow_from) if e],
-                "settings": {
-                    "token": cfg.telegram_token,
-                    "streaming": {"enabled": True},
-                },
-            }
-        },
+        "channel_list": channels,
         "tools": {"exec": {"enabled": cfg.exec_enabled}, **cfg.extra_tools},
         "gateway": {
             "host": "0.0.0.0",
