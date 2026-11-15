@@ -106,6 +106,24 @@ export type ChatSession = { session_id: string; title: string; updated_at: strin
 export type Uploaded = { path: string; name: string; size: number; content_type: string };
 export type WorkspaceFile = { path: string; size: number; modified: number };
 
+export type SiteStatus = {
+  configured: boolean;
+  files: number;
+  bytes: number;
+  has_index: boolean;
+  last_modified: number | null;
+  published: {
+    url: string;
+    site_name: string;
+    admin_url: string;
+    files: number;
+    bytes: number;
+    published_at: string | null;
+  } | null;
+  skipped?: string[];
+};
+export type NetlifySettings = { token_masked: string; prefix: string; account?: { name: string } | null };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -170,6 +188,11 @@ export const api = {
   },
   fileUrl: (id: string, path: string, inline = false) =>
     `${BASE}/api/agents/${id}/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`,
+  site: (id: string) => request<SiteStatus>("GET", `/agents/${id}/site`),
+  publishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/publish`),
+  unpublishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/unpublish`),
+  netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
+  saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),
   persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
   savePersona: (id: string, name: string, content: string) =>
     request("PUT", `/agents/${id}/persona/${name}`, { content }),

@@ -87,6 +87,11 @@ The bot answers only the users in "Allowed Telegram users".
   - **Files to the agent:** attach with 📎, drag-and-drop or paste. Files are saved in the agent's workspace under `uploads/`, and the agent is told their paths. Images are also sent inline, so vision models can see them.
   - **Files from the agent:** the agent sends files with its `send_file` tool. The manager keeps a copy under `/data/chat-files`, because PicoClaw deletes its own copy after about 30 minutes.
   - **Not backed up yet:** chat history and files sent by agents are not included in backups. The workspace, including `uploads/`, is.
+- **Websites on Netlify (Site tab):** ask an agent to build a website. It writes static files to `site/` in its workspace; a `website` skill tells every agent this convention.
+  - **Publishing:** **Publish** puts the site on Netlify as that agent's own site, `https://<prefix>-<agent>.netlify.app`. Each agent's site is separate (isolated) and at the root of its address.
+  - **Snapshots:** nothing goes live until you press Publish again. Unpublish, or deleting the agent, removes the Netlify site.
+  - **Setup:** add a Netlify personal access token and a name prefix in **Settings**. The token stays encrypted on the server, and agents never see it.
+  - **Static sites only:** HTML, CSS, JavaScript and assets. No server-side code.
 - **Telegram is optional:** an agent can be web-chat only. You can connect or disconnect a bot later in Settings. "Allowed Telegram users" is required only when a bot is connected.
 - **Files tab:** browse the agent's workspace, and upload, download or delete files.
 - **Persona tab:** edit the agent's `AGENT.md` (instructions), `SOUL.md` (personality), `USER.md`, `HEARTBEAT.md` (periodic tasks) and `memory/MEMORY.md`. PicoClaw re-reads these files on change, so no restart is needed.

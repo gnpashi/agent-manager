@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertSettings, api } from "../api";
+import { AlertSettings, NetlifySettings, api } from "../api";
 import { ErrorBox, Field } from "../components";
 
 export default function SettingsPage() {
@@ -117,6 +117,87 @@ export default function SettingsPage() {
           </button>
         </div>
       </div>
+      <NetlifySettingsCard />
     </>
+  );
+}
+
+function NetlifySettingsCard() {
+  const [cfg, setCfg] = useState<NetlifySettings | null>(null);
+  const [token, setToken] = useState("");
+  const [prefix, setPrefix] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .netlify()
+      .then((c) => {
+        setCfg(c);
+        setPrefix(c.prefix);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+
+  const validPrefix = /^([a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?)?$/.test(prefix);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const c = await api.saveNetlify({ token: token || undefined, prefix });
+      setCfg(c);
+      setToken("");
+      setInfo(c.account ? `Saved. Connected to Netlify as ${c.account.name || "your account"}.` : "Saved.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card form" style={{ marginTop: 20 }}>
+      <section>
+        <h3>Website publishing (Netlify)</h3>
+        <p className="muted small" style={{ margin: 0 }}>
+          Agents build websites in their <span className="mono">site/</span> folder; the Publish button on an agent's
+          Site tab puts it on Netlify as its own site. The token stays here, encrypted; agents never see it.
+        </p>
+        <ol className="steps small">
+          <li>
+            In Netlify: <strong>User settings → Applications → Personal access tokens → New access token</strong>.
+          </li>
+          <li>Paste it below and choose a short prefix for the site names.</li>
+        </ol>
+        <Field
+          label="Netlify personal access token"
+          hint={cfg?.token_masked ? `Current: ${cfg.token_masked}. Leave empty to keep it.` : undefined}
+        >
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" className="mono" />
+        </Field>
+        <Field
+          label="Site name prefix"
+          hint={
+            <>
+              Sites are named <span className="mono">{prefix || "prefix"}-&lt;agent-name&gt;.netlify.app</span>. Netlify names are
+              global, so pick something unique to you.
+            </>
+          }
+          error={validPrefix ? undefined : "Lowercase letters, digits and dashes only."}
+        >
+          <input value={prefix} onChange={(e) => setPrefix(e.target.value.toLowerCase())} placeholder="e.g. pashi" autoCapitalize="none" />
+        </Field>
+      </section>
+      <ErrorBox error={error} />
+      {info && <div className="info">{info}</div>}
+      <div className="row end">
+        <button className="btn primary" onClick={save} disabled={busy || !validPrefix}>
+          {busy ? "Checking…" : "Save"}
+        </button>
+      </div>
+    </div>
   );
 }

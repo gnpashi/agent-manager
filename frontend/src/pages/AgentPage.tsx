@@ -4,6 +4,7 @@ import { Agent, AgentEvent, BASE, Balance, Meta, PersonaFile, Stats, Versions, a
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
 import Chat from "./Chat";
 import Files from "./Files";
+import Site from "./Site";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 
 export default function AgentPage() {
@@ -14,7 +15,7 @@ export default function AgentPage() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  type Tab = "chat" | "files" | "logs" | "persona" | "settings" | "events";
+  type Tab = "chat" | "site" | "files" | "logs" | "persona" | "settings" | "events";
   const [chosenTab, setTab] = useState<Tab | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [versions, setVersions] = useState<Versions | null>(null);
@@ -192,7 +193,7 @@ export default function AgentPage() {
       </div>
 
       <div className="tabs">
-        {(["chat", "files", "logs", "persona", "settings", "events"] as const).map((t) => (
+        {(["chat", "site", "files", "logs", "persona", "settings", "events"] as const).map((t) => (
           <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
             {t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -200,6 +201,7 @@ export default function AgentPage() {
       </div>
 
       {tab === "chat" && <Chat agent={agent} onEnable={(a) => setAgent(a)} />}
+      {tab === "site" && <Site agent={agent} onAskAgent={() => setTab("chat")} />}
       {tab === "files" && <Files agent={agent} />}
       {tab === "logs" && <Logs agentId={agent.id} running={agent.status === "running" || agent.status === "error"} />}
       {tab === "persona" && <Persona agentId={agent.id} disabled={transitional} />}

@@ -915,3 +915,16 @@ tr.clickable:hover td {
   color: inherit;
   opacity: 0.8;
 }
+
+.site-url {
+  font-size: 17px;
+  font-weight: 600;
+  word-break: break-all;
+}
+.tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab {
+  white-space: nowrap;
+}
