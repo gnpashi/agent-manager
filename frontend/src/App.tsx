@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
@@ -8,9 +8,28 @@ import AgentPage from "./pages/AgentPage";
 import SettingsPage from "./pages/SettingsPage";
 import BackupsPage from "./pages/BackupsPage";
 import BatchPage from "./pages/BatchPage";
+import UsersPage from "./pages/UsersPage";
 
 export default function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
+  const [pendingUsers, setPendingUsers] = useState(0);
+  const loc = useLocation();
+  // Badge with sign-ups waiting for approval (refreshes on navigation and every minute).
+  useEffect(() => {
+    if (!user) return;
+    const load = () =>
+      api
+        .users()
+        .then((us) => setPendingUsers(us.filter((u) => u.status === "pending").length))
+        .catch(() => {});
+    load();
+    const t = setInterval(load, 60_000);
+    window.addEventListener("am:users-changed", load);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("am:users-changed", load);
+    };
+  }, [user, loc.pathname]);
 
   useEffect(() => {
     api.me().then((r) => setUser(r.user)).catch(() => setUser(null));
@@ -29,6 +48,9 @@ export default function App() {
           <span className="logo">◆</span> Agent Manager
         </Link>
         <div className="topbar-right">
+          <Link to="/users" className="muted">
+            Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
+          </Link>
           <Link to="/backups" className="muted">
             Backups
           </Link>
@@ -49,6 +71,7 @@ export default function App() {
           <Route path="/agents/:id" element={<AgentPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/backups" element={<BackupsPage />} />
+          <Route path="/users" element={<UsersPage />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

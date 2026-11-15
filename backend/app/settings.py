@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     openrouter_api_base: str = "https://openrouter.ai/api/v1"
     balance_interval: int = 300
 
+    # Public user portal (app.portal_main, its own port)
+    portal_base_path: str = ""
+    portal_title: str = "Chat"
+
     # Publishing agent websites to Netlify
     netlify_api_base: str = "https://api.netlify.com/api/v1"
     site_max_mb: int = 100
@@ -61,7 +65,7 @@ class Settings(BaseSettings):
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
 
-    @field_validator("base_path")
+    @field_validator("base_path", "portal_base_path")
     @classmethod
     def _norm_base(cls, v: str) -> str:
         v = v.strip().strip("/")

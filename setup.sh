@@ -162,7 +162,7 @@ fi
 echo "Starting..."
 if [ "$mode" = "1" ]; then
   "${COMPOSE[@]}" stop caddy >/dev/null 2>&1 || true
-  "${TS_COMPOSE[@]}" up -d app
+  "${TS_COMPOSE[@]}" up -d app portal
   # Prefer running tailscale as the current user: a user-level tailscaled
   # (custom --socket, TS_SOCKET, userspace install) is not visible under sudo.
   SUDO=""

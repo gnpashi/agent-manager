@@ -134,6 +134,36 @@ If the repository is private, the image is private too. To let the server pull i
 - make the package public: on GitHub, go to **Packages → agent-manager → Package settings → Change visibility**;
 - or log the server in with a token that has `read:packages`: `docker login ghcr.io -u <user>`.
 
+## User portal (public chat for your users)
+
+The portal is a separate app on port **8001**, the `portal` service in the compose file. People sign up there with an email and password. You approve them on the admin **Users** page and assign each one an agent (one user per agent). After that they see only the chat with that agent, including file attachments and their own conversations.
+
+The portal app has no admin routes at all. Expose **only** this port to the internet. The admin app (8000) stays private on Tailscale.
+
+### Expose it with a Cloudflare Tunnel
+
+Add an ingress rule for a hostname that points at the portal. In `~/.cloudflared/config.yml`:
+
+```yaml
+ingress:
+  - hostname: chat.example.com
+    service: http://localhost:8001
+  # ...your other rules...
+  - service: http_status:404
+```
+
+Then run `cloudflared tunnel route dns <tunnel-name> chat.example.com` and restart `cloudflared`. If the tunnel is managed in the Cloudflare dashboard, add a **Public Hostname** with the service `http://localhost:8001` instead.
+
+**Do not** point any hostname at port 8000.
+
+### Notes
+
+- **Real visitor IP:** rate limits (sign-up and login) use the real visitor IP from Cloudflare's `CF-Connecting-IP` header.
+- **Sign-up alerts:** new sign-ups trigger a Telegram alert, if alerts are configured.
+- **Portal title:** set `PORTAL_TITLE` in `.env` to change it (the default is "Chat").
+- **Privacy:** users see only their own conversations. The admin can see every conversation of an agent in the admin panel.
+- **Forgotten passwords:** reset them from the Users page. Resetting a password signs the user out everywhere.
+
 ## Local development
 
 ```bash

@@ -367,6 +367,110 @@ def restore_backup(name: str, body: RestoreIn, db: Session = Depends(get_db)):
     return _bcall(backup.restore, db, svc, name, body.agents, body.restore_settings)
 
 
+# ---------- portal users (admin) ----------
+class UserUpdateIn(BaseModel):
+    status: str | None = None  # pending | approved | disabled
+    agent_id: str | None = None  # "" = unassign
+    name: str | None = None
+
+
+class PasswordIn(BaseModel):
+    password: str
+
+
+def _user_out(u, agents: dict) -> dict:
+    a = agents.get(u.agent_id) if u.agent_id else None
+    return {
+        "id": u.id,
+        "email": u.email,
+        "name": u.name,
+        "status": u.status,
+        "agent_id": u.agent_id,
+        "agent_name": a.name if a else None,
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+        "approved_at": u.approved_at.isoformat() if u.approved_at else None,
+        "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
+    }
+
+
+@router.get("/users", dependencies=[Depends(require_admin)])
+def list_users(db: Session = Depends(get_db)):
+    from sqlalchemy import select
+
+    from ..models import Agent, User
+
+    agents = {a.id: a for a in db.scalars(select(Agent))}
+    users = db.scalars(select(User).order_by(User.created_at.desc())).all()
+    # Pending first, then the rest, newest first within each group.
+    users = sorted(users, key=lambda u: u.status != "pending")
+    return [_user_out(u, agents) for u in users]
+
+
+@router.patch("/users/{user_id}", dependencies=[Depends(require_admin)])
+def update_user(user_id: str, body: UserUpdateIn, db: Session = Depends(get_db)):
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from ..models import Agent, Event, User, UserStatus
+
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(404, "User not found")
+    if body.status is not None:
+        if body.status not in (UserStatus.PENDING, UserStatus.APPROVED, UserStatus.DISABLED):
+            raise HTTPException(400, "Invalid status")
+        if body.status == UserStatus.APPROVED and u.status != UserStatus.APPROVED:
+            u.approved_at = datetime.now(timezone.utc)
+        u.status = body.status
+    if body.agent_id is not None:
+        if body.agent_id == "":
+            u.agent_id = None
+        else:
+            agent = db.get(Agent, body.agent_id)
+            if agent is None:
+                raise HTTPException(404, "Agent not found")
+            other = db.scalars(select(User).where(User.agent_id == agent.id, User.id != u.id)).first()
+            if other:
+                raise HTTPException(409, f"{agent.name} is already assigned to {other.email}")
+            u.agent_id = agent.id
+    if body.name is not None:
+        u.name = body.name.strip()[:100]
+    db.add(Event(action="user_updated", details=f"{u.email}: status={u.status}, agent={u.agent_id or '-'}"))
+    db.commit()
+    agents = {a.id: a for a in db.scalars(select(Agent))}
+    return _user_out(u, agents)
+
+
+@router.put("/users/{user_id}/password", dependencies=[Depends(require_admin)])
+def reset_user_password(user_id: str, body: PasswordIn, db: Session = Depends(get_db)):
+    from argon2 import PasswordHasher
+
+    from ..models import User
+
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(404, "User not found")
+    if len(body.password) < 8:
+        raise HTTPException(400, "Use at least 8 characters")
+    u.password_hash = PasswordHasher().hash(body.password)  # also signs out their existing sessions
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/users/{user_id}", status_code=204, dependencies=[Depends(require_admin)])
+def delete_user(user_id: str, db: Session = Depends(get_db)):
+    from ..models import Event, User
+
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(404, "User not found")
+    db.add(Event(action="user_deleted", details=u.email))
+    db.delete(u)
+    db.commit()
+    return Response(status_code=204)
+
+
 # ---------- website publishing (Netlify) ----------
 class NetlifyIn(BaseModel):
     token: str | None = None  # None = keep, "" = remove
@@ -489,69 +593,45 @@ def list_files(agent_id: str, svc: AgentService = Depends(service)):
     return _call(svc.list_files, agent_id)
 
 
-@router.get("/agents/{agent_id}/files/download", dependencies=[Depends(require_admin)])
-def download_file(agent_id: str, path: str, inline: bool = False, svc: AgentService = Depends(service)):
+INLINE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+
+def _file_headers(name: str, inline: bool) -> tuple[str, dict]:
+    """Only images are shown inline; everything else downloads (never render
+    HTML/SVG an agent produced on our origin)."""
     import mimetypes
     from urllib.parse import quote
 
-    name, data = _call(svc.read_workspace_file, agent_id, path)
     ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    # Only images are shown inline; everything else downloads (never render HTML/SVG from the agent).
-    show = inline and ctype in ("image/png", "image/jpeg", "image/gif", "image/webp")
-    disp = "inline" if show else "attachment"
-    return Response(
-        data,
-        media_type=ctype if show else "application/octet-stream",
-        headers={
-            "Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox",
-        },
-    )
+    show = inline and ctype in INLINE_TYPES
+    return (ctype if show else "application/octet-stream"), {
+        "Content-Disposition": f"{'inline' if show else 'attachment'}; filename*=UTF-8''{quote(name)}",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+    }
 
 
-@router.delete("/agents/{agent_id}/files", status_code=204, dependencies=[Depends(require_admin)])
-def delete_file(agent_id: str, path: str, svc: AgentService = Depends(service)):
-    _call(svc.delete_file, agent_id, path)
-    return Response(status_code=204)
+def workspace_file_response(svc: AgentService, agent_id: str, path: str, inline: bool) -> Response:
+    name, data = _call(svc.read_workspace_file, agent_id, path)
+    media_type, headers = _file_headers(name, inline)
+    return Response(data, media_type=media_type, headers=headers)
 
 
-@router.get("/agents/{agent_id}/chat/files/{stored}", dependencies=[Depends(require_admin)])
-def chat_file(agent_id: str, stored: str, inline: bool = False, svc: AgentService = Depends(service)):
-    import mimetypes
+def chat_file_response(agent_id: str, stored: str, inline: bool) -> FileResponse:
     import os
-    from urllib.parse import quote
 
     from ..services.chat import chat_files_dir
 
-    _call(svc.get, agent_id)
     if not re.match(r"^[0-9a-f]{12}-[A-Za-z0-9._ -]{1,120}$", stored):
         raise HTTPException(404, "Not found")
     path = os.path.join(chat_files_dir(agent_id), stored)
     if not os.path.isfile(path):
         raise HTTPException(404, "File no longer available")
-    name = stored[13:]
-    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    show = inline and ctype in ("image/png", "image/jpeg", "image/gif", "image/webp")
-    return FileResponse(
-        path,
-        media_type=ctype if show else "application/octet-stream",
-        headers={
-            "Content-Disposition": f"{'inline' if show else 'attachment'}; filename*=UTF-8''{quote(name)}",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "sandbox",
-        },
-    )
+    media_type, headers = _file_headers(stored[13:], inline)
+    return FileResponse(path, media_type=media_type, headers=headers)
 
 
-@router.websocket("/agents/{agent_id}/chat/ws")
-async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = "web"):
-    if not ws_admin(ws):
-        await ws.close(code=4401)
-        return
-    if not SESSION_RE.match(session_id):
-        await ws.close(code=4400)
-        return
+async def run_chat_socket(ws: WebSocket, agent_id: str, session_id: str) -> None:
     await ws.accept()
     hub = chat_hub()
     s = await hub.join(agent_id, session_id, ws)
@@ -563,6 +643,34 @@ async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = "web"):
         pass
     finally:
         hub.leave(s, ws)
+
+
+@router.get("/agents/{agent_id}/files/download", dependencies=[Depends(require_admin)])
+def download_file(agent_id: str, path: str, inline: bool = False, svc: AgentService = Depends(service)):
+    return workspace_file_response(svc, agent_id, path, inline)
+
+
+@router.delete("/agents/{agent_id}/files", status_code=204, dependencies=[Depends(require_admin)])
+def delete_file(agent_id: str, path: str, svc: AgentService = Depends(service)):
+    _call(svc.delete_file, agent_id, path)
+    return Response(status_code=204)
+
+
+@router.get("/agents/{agent_id}/chat/files/{stored}", dependencies=[Depends(require_admin)])
+def chat_file(agent_id: str, stored: str, inline: bool = False, svc: AgentService = Depends(service)):
+    _call(svc.get, agent_id)
+    return chat_file_response(agent_id, stored, inline)
+
+
+@router.websocket("/agents/{agent_id}/chat/ws")
+async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = "web"):
+    if not ws_admin(ws):
+        await ws.close(code=4401)
+        return
+    if not SESSION_RE.match(session_id):
+        await ws.close(code=4400)
+        return
+    await run_chat_socket(ws, agent_id, session_id)
 
 
 @router.get("/events", response_model=list[EventOut], dependencies=[Depends(require_admin)])

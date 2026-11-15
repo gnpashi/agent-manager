@@ -193,6 +193,11 @@ export const api = {
   unpublishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/unpublish`),
   netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
   saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),
+  users: () => request<import("./pages/UsersPage").PortalUser[]>("GET", "/users"),
+  updateUser: (id: string, body: { status?: string; agent_id?: string; name?: string }) =>
+    request("PATCH", `/users/${id}`, body),
+  setUserPassword: (id: string, password: string) => request("PUT", `/users/${id}/password`, { password }),
+  deleteUser: (id: string) => request<void>("DELETE", `/users/${id}`),
   persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
   savePersona: (id: string, name: string, content: string) =>
     request("PUT", `/agents/${id}/persona/${name}`, { content }),

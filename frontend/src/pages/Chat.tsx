@@ -19,7 +19,7 @@ function renderMarkdown(text: string): string {
 // Server URLs are relative to the app ("api/agents/..."); make them absolute under BASE.
 const absUrl = (url: string) => (url.startsWith("http") || url.startsWith("/") ? url : `${BASE}/${url}`);
 
-const newSessionId = () => `web-${Math.random().toString(36).slice(2, 10)}`;
+const randomId = () => Math.random().toString(36).slice(2, 10);
 const storeKey = (agentId: string) => `am-chat-session-${agentId}`;
 function loadSession(agentId: string): string | null {
   try {
@@ -38,9 +38,27 @@ function saveSession(agentId: string, sid: string) {
 
 type Pending = { key: string; file: File; status: "uploading" | "done" | "error"; result?: Uploaded; error?: string; preview?: string };
 
-export default function Chat({ agent, onEnable }: { agent: Agent; onEnable: (a: Agent) => void }) {
+export type ChatAgent = Pick<Agent, "id" | "name" | "status" | "chat_enabled">;
+
+export default function Chat({
+  agent,
+  onEnable,
+  sessionPrefix = "web-",
+  defaultSession = "web",
+}: {
+  agent: ChatAgent;
+  // Admin only: turn on chat for an older agent. Without it, users see a short notice.
+  onEnable?: (a: Agent) => void;
+  // Conversations this viewer may use (the portal enforces the same prefix server-side).
+  sessionPrefix?: string;
+  defaultSession?: string;
+}) {
+  const newSessionId = () => `${sessionPrefix}${randomId()}`;
   const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [sessionId, setSessionId] = useState<string>(() => loadSession(agent.id) ?? "web");
+  const [sessionId, setSessionId] = useState<string>(() => {
+    const saved = loadSession(agent.id);
+    return saved && (saved === defaultSession || saved.startsWith(sessionPrefix)) ? saved : defaultSession;
+  });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [connected, setConnected] = useState(false);
   const [reason, setReason] = useState("");
@@ -227,7 +245,14 @@ export default function Chat({ agent, onEnable }: { agent: Agent; onEnable: (a: 
     setTimeout(loadSessions, 700);
   }
 
-  if (!agent.chat_enabled) {
+  if (!agent.chat_enabled && !onEnable) {
+    return (
+      <div className="card empty">
+        <p className="muted">Chat isn't available for {agent.name} yet. Please check back later.</p>
+      </div>
+    );
+  }
+  if (!agent.chat_enabled && onEnable) {
     return (
       <div className="card empty">
         <h2>Web chat isn't enabled for this agent yet</h2>

@@ -29,6 +29,10 @@ def init_engine(url: str | None = None):
         @event.listens_for(_engine, "connect")
         def _fk_on(dbapi_conn, _):
             dbapi_conn.execute("PRAGMA foreign_keys=ON")
+            # Two processes (admin app and user portal) share this file.
+            dbapi_conn.execute("PRAGMA busy_timeout=5000")
+            if ":memory:" not in url:
+                dbapi_conn.execute("PRAGMA journal_mode=WAL")
 
     _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
     from . import models  # noqa: F401  (register tables)

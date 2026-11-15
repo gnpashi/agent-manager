@@ -928,3 +928,84 @@ tr.clickable:hover td {
 .tab {
   white-space: nowrap;
 }
+
+/* ---------- user portal ---------- */
+.portal {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.portal-main {
+  flex: 1;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+}
+.portal-main .chat {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  max-height: calc(100dvh - 100px);
+}
+.seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg button {
+  font: inherit;
+  padding: 8px;
+  border: none;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.seg button.active {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+@media (max-width: 640px) {
+  .portal-main {
+    padding: 8px;
+  }
+  .portal-main .chat {
+    max-height: calc(100dvh - 72px);
+  }
+}
+
+.count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 18px;
+}
+.badge.user-pending {
+  color: var(--warn);
+}
+.badge.user-approved {
+  color: var(--ok);
+}
+.badge.user-disabled {
+  color: var(--muted);
+}
+.users-table select {
+  min-width: 140px;
+}
+@media (max-width: 640px) {
+  .users-table th:nth-child(2),
+  .users-table td:nth-child(2) {
+    display: none;
+  }
+}

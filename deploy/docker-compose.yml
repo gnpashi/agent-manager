@@ -31,6 +31,29 @@ services:
 
   # The app never sees /var/run/docker.sock directly. This proxy only exposes
   # the API sections the manager needs (no swarm, secrets, plugins, build...).
+  # Public user portal: sign-up, login and chat with the user's own agent.
+  # No admin API in this app. Point your Cloudflare Tunnel at http://localhost:8001;
+  # never expose the admin app (8000) that way.
+  portal:
+    image: ${APP_IMAGE:-ghcr.io/gnpashi/agent-manager}:${APP_TAG:-latest}
+    build: ..
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      DATABASE_URL: sqlite:////data/agent-manager.db
+    command: ["uvicorn", "app.portal_main:app", "--host", "0.0.0.0", "--port", "8001", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - app-data:/data
+    networks: [frontend, docker-api]
+    depends_on: [docker-proxy, app]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      interval: 30s
+      timeout: 3s
+
   docker-proxy:
     image: tecnativa/docker-socket-proxy:0.3.0
     restart: unless-stopped

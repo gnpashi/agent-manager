@@ -1,0 +1,252 @@
+"""Public user portal: sign up, log in, and chat with the one agent the admin
+assigned. Served by a separate app (app.portal_main) on its own port, which is
+the only thing exposed to the internet (e.g. through a Cloudflare Tunnel). No
+admin route exists in that app.
+
+Chat/file routes use the same URLs as the admin app, so links stored in the
+transcript work in both; here they require a logged-in, approved user who owns
+the agent, and conversations are limited to the user's own sessions.
+"""
+
+import re
+import time
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db, session_factory
+from ..models import Agent, User, UserStatus
+from ..services.agent_service import AgentService
+from ..services.notifier import notify
+from ..settings import get_settings
+from .routes import (
+    _read_body,
+    chat_file_response,
+    docker_service,
+    run_chat_socket,
+    workspace_file_response,
+)
+
+router = APIRouter(prefix="/api")
+_ph = PasswordHasher()
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+MIN_PASSWORD = 8
+
+# --------------------------------------------------------------- rate limits
+_hits: dict[str, deque] = defaultdict(deque)
+
+
+def _limited(key: str, limit: int, window: int) -> bool:
+    q = _hits[key]
+    now = time.monotonic()
+    while q and now - q[0] > window:
+        q.popleft()
+    if len(q) >= limit:
+        return True
+    q.append(now)
+    return False
+
+
+def client_ip(request: Request) -> str:
+    # The portal port is bound to 127.0.0.1 and reached through Cloudflare's
+    # tunnel, which sets CF-Connecting-IP to the real visitor address.
+    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+
+
+# --------------------------------------------------------------- helpers
+def _pw_tag(user: User) -> str:
+    """Changes when the password changes, so a reset logs out old sessions."""
+    return user.password_hash[-16:]
+
+
+def session_prefix(user: User) -> str:
+    return f"u{user.id[:8]}-"
+
+
+def _check_csrf(request: Request) -> None:
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "agent-manager":
+        raise HTTPException(403, "Missing X-Requested-With header")
+
+
+def _load_user(db: Session, sess: dict) -> User | None:
+    uid = sess.get("uid")
+    if not uid:
+        return None
+    user = db.get(User, uid)
+    if user is None or user.status == UserStatus.DISABLED or sess.get("pw") != _pw_tag(user):
+        return None
+    return user
+
+
+def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    _check_csrf(request)
+    user = _load_user(db, request.session)
+    if user is None:
+        request.session.clear()
+        raise HTTPException(401, "Not logged in")
+    return user
+
+
+def owned_agent(agent_id: str, user: User = Depends(current_user)) -> User:
+    """The user is approved and this is their agent (404 otherwise, so other
+    agents' ids are not even confirmed to exist)."""
+    if user.status != UserStatus.APPROVED or not user.agent_id or user.agent_id != agent_id:
+        raise HTTPException(404, "Not found")
+    return user
+
+
+def _agent_info(agent: Agent | None) -> dict | None:
+    if agent is None:
+        return None
+    secrets = {s.kind for s in agent.secrets}
+    return {
+        "id": agent.id,
+        "name": agent.name,
+        "description": agent.description,
+        "status": agent.status,
+        "chat_enabled": "pico_token" in secrets,
+    }
+
+
+# --------------------------------------------------------------- account
+class RegisterIn(BaseModel):
+    email: str = Field(max_length=254)
+    name: str = Field(default="", max_length=100)
+    password: str = Field(max_length=200)
+
+
+class LoginIn(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+
+
+@router.post("/portal/register")
+def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
+    _check_csrf(request)
+    if _limited(f"reg:{client_ip(request)}", 5, 3600):
+        raise HTTPException(429, "Too many sign-ups from your network. Try again later.")
+    email = body.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid email address")
+    if len(body.password) < MIN_PASSWORD:
+        raise HTTPException(400, f"Use a password of at least {MIN_PASSWORD} characters")
+    if db.scalars(select(User).where(User.email == email)).first():
+        # Same answer as a new sign-up: don't reveal which emails have accounts.
+        return {"status": UserStatus.PENDING}
+    user = User(email=email, name=body.name.strip(), password_hash=_ph.hash(body.password))
+    db.add(user)
+    db.commit()
+    notify(db, f"👤 New sign-up waiting for approval: {email}" + (f" ({user.name})" if user.name else ""))
+    return {"status": UserStatus.PENDING}
+
+
+@router.post("/portal/login")
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    _check_csrf(request)
+    email = body.email.strip().lower()
+    if _limited(f"login-ip:{client_ip(request)}", 20, 900) or _limited(f"login-email:{email}", 8, 900):
+        raise HTTPException(429, "Too many attempts. Try again in a few minutes.")
+    user = db.scalars(select(User).where(User.email == email)).first()
+    try:
+        ok = user is not None and _ph.verify(user.password_hash, body.password)
+    except (VerifyMismatchError, InvalidHashError):
+        ok = False
+    if not ok:
+        raise HTTPException(401, "Wrong email or password")
+    if user.status == UserStatus.DISABLED:
+        raise HTTPException(403, "This account is disabled")
+    request.session.clear()
+    request.session.update({"uid": user.id, "pw": _pw_tag(user)})
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    return me(user, db)
+
+
+@router.post("/portal/logout")
+def logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
+
+
+@router.get("/portal/me")
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    agent = db.get(Agent, user.agent_id) if user.status == UserStatus.APPROVED and user.agent_id else None
+    return {
+        "email": user.email,
+        "name": user.name,
+        "status": user.status,
+        "agent": _agent_info(agent),
+        "session_prefix": session_prefix(user),
+    }
+
+
+# --------------------------------------------------------------- chat (own agent only)
+def _svc(db: Session) -> AgentService:
+    return AgentService(db, docker_service())
+
+
+@router.get("/agents/{agent_id}/chat/sessions")
+def chat_sessions(agent_id: str, user: User = Depends(owned_agent)):
+    from ..services import chat
+
+    prefix = session_prefix(user)
+    return [s for s in chat.sessions(agent_id) if s["session_id"].startswith(prefix)]
+
+
+@router.get("/agents/{agent_id}/chat/history")
+def chat_history(agent_id: str, session_id: str, user: User = Depends(owned_agent)):
+    from ..services import chat
+
+    if not session_id.startswith(session_prefix(user)) or not re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id):
+        raise HTTPException(404, "Not found")
+    return chat.history(agent_id, session_id)
+
+
+@router.post("/agents/{agent_id}/files/upload")
+async def upload_file(agent_id: str, request: Request, filename: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    import asyncio
+
+    from .routes import _call
+
+    data = await _read_body(request, get_settings().chat_upload_max_mb)
+    return await asyncio.to_thread(_call, _svc(db).upload_file, agent_id, filename, data, "uploads")
+
+
+@router.get("/agents/{agent_id}/files/download")
+def download_file(agent_id: str, path: str, inline: bool = False, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    # Users only get files that were exchanged in chat (uploads/), not the
+    # agent's whole workspace (config, memory, other notes).
+    if not re.match(r"^uploads/[A-Za-z0-9._ -]{1,140}$", path):
+        raise HTTPException(404, "Not found")
+    return workspace_file_response(_svc(db), agent_id, path, inline)
+
+
+@router.get("/agents/{agent_id}/chat/files/{stored}")
+def chat_file(agent_id: str, stored: str, inline: bool = False, user: User = Depends(owned_agent)):
+    return chat_file_response(agent_id, stored, inline)
+
+
+@router.websocket("/agents/{agent_id}/chat/ws")
+async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = ""):
+    db = session_factory()()
+    try:
+        user = _load_user(db, ws.session)
+        allowed = (
+            user is not None
+            and user.status == UserStatus.APPROVED
+            and user.agent_id == agent_id
+            and session_id.startswith(session_prefix(user))
+            and re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id) is not None
+        )
+    finally:
+        db.close()
+    if not allowed:
+        await ws.close(code=4401)
+        return
+    await run_chat_socket(ws, agent_id, session_id)

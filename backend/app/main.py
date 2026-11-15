@@ -172,6 +172,11 @@ def create_app():
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
+            if path == "api" or path.startswith("api/"):
+                # Unknown API routes are real 404s, never the HTML shell.
+                from fastapi import HTTPException
+
+                raise HTTPException(404, "Not found")
             f = os.path.join(dist, path)
             if path and os.path.isfile(f) and os.path.commonpath([dist, os.path.abspath(f)]) == dist:
                 return FileResponse(f)
