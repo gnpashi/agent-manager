@@ -367,6 +367,47 @@ def restore_backup(name: str, body: RestoreIn, db: Session = Depends(get_db)):
     return _bcall(backup.restore, db, svc, name, body.agents, body.restore_settings)
 
 
+# ---------- website publishing (Netlify) ----------
+class NetlifyIn(BaseModel):
+    token: str | None = None  # None = keep, "" = remove
+    prefix: str | None = None
+
+
+@router.get("/settings/netlify", dependencies=[Depends(require_admin)])
+def get_netlify(db: Session = Depends(get_db)):
+    from ..services import netlify
+
+    cfg = netlify.get_config(db)
+    return {"token_masked": crypto.mask(cfg["token"]) if cfg["token"] else "", "prefix": cfg["prefix"]}
+
+
+@router.put("/settings/netlify", dependencies=[Depends(require_admin)])
+def put_netlify(body: NetlifyIn, db: Session = Depends(get_db)):
+    from ..services import netlify
+
+    try:
+        account = netlify.check_token(body.token.strip()) if body.token and body.token.strip() else None
+        netlify.save_config(db, token=body.token, prefix=body.prefix)
+    except netlify.NetlifyError as e:
+        raise HTTPException(e.status_code if e.status_code < 500 else 400, str(e)) from None
+    return {**get_netlify(db), "account": account}
+
+
+@router.get("/agents/{agent_id}/site", dependencies=[Depends(require_admin)])
+def site_status(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.site_status, agent_id)
+
+
+@router.post("/agents/{agent_id}/site/publish", dependencies=[Depends(require_admin)])
+def publish_site(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.publish_site, agent_id)
+
+
+@router.post("/agents/{agent_id}/site/unpublish", dependencies=[Depends(require_admin)])
+def unpublish_site(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.unpublish_site, agent_id)
+
+
 # ---------- PicoClaw versions ----------
 @router.get("/picoclaw/versions", dependencies=[Depends(require_admin)])
 def picoclaw_versions():

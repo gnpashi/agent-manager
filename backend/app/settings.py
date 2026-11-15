@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     openrouter_api_base: str = "https://openrouter.ai/api/v1"
     balance_interval: int = 300
 
+    # Publishing agent websites to Netlify
+    netlify_api_base: str = "https://api.netlify.com/api/v1"
+    site_max_mb: int = 100
+    site_max_files: int = 5000
+
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
 

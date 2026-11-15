@@ -103,3 +103,19 @@ class ChatMessage(Base):
     attachments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class PublishedSite(Base):
+    """An agent's website on Netlify (one Netlify site per agent)."""
+
+    __tablename__ = "published_sites"
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    netlify_site_id: Mapped[str] = mapped_column(String(64))
+    site_name: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str] = mapped_column(String(255))
+    admin_url: Mapped[str] = mapped_column(String(255), default="")
+    last_deploy_id: Mapped[str] = mapped_column(String(64), default="")
+    files: Mapped[int] = mapped_column(Integer, default=0)
+    bytes: Mapped[int] = mapped_column(Integer, default=0)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

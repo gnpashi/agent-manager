@@ -423,3 +423,48 @@ def test_real_docker_enable_chat_on_older_agent(token):
         for a in svc.all():
             svc.delete(a.id)
         db.close()
+
+
+def test_real_docker_publish_site(token, monkeypatch):
+    import sys
+
+    sys.path.insert(0, "tests")
+    from fake_netlify import GOOD_TOKEN, FakeNetlify
+
+    from app.services import netlify
+
+    fake = FakeNetlify()
+    monkeypatch.setattr(get_settings(), "netlify_api_base", fake.url)
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-site", description="", provider="deepseek", model="deepseek-chat",
+        api_key="sk-x", api_base="", telegram_token="", allow_from=[],
+    )  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        skill = d.read_file(agent.container_id, "/root/.picoclaw/workspace/skills/website/SKILL.md")
+        assert skill and b"name: website" in skill  # every new agent knows the convention
+
+        # What the agent would write with write_file.
+        d.write_files(agent.container_id, {
+            "workspace/site/index.html": b"<h1>Agent site</h1>",
+            "workspace/site/img/logo.svg": b"<svg/>",
+        })  # fmt: skip
+        netlify.save_config(db, token=GOOD_TOKEN, prefix="t")
+        out = svc.publish_site(agent.id)
+        assert out["published"]["url"] == "https://t-it-site.netlify.app"
+        (site,) = fake.sites.values()
+        assert site["files"] == {"index.html": b"<h1>Agent site</h1>", "img/logo.svg": b"<svg/>"}
+        skill = d.read_file(agent.container_id, "/root/.picoclaw/workspace/skills/website/SKILL.md")
+        assert b"https://t-it-site.netlify.app" in skill
+        svc.unpublish_site(agent.id)
+        assert fake.sites == {}
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()
+        fake.close()

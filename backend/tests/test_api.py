@@ -47,6 +47,27 @@ class FakeDocker:
     def _vol(self, cid):
         return self.volume_files[self.containers[cid]["volume"]]
 
+    def get_archive(self, cid, path):
+        """Tar of a folder in the volume, named like Docker does (last path part first)."""
+        import io
+        import tarfile
+
+        from docker.errors import NotFound
+
+        rel = path.removeprefix("/root/.picoclaw/")
+        top = rel.rsplit("/", 1)[-1]
+        vol = self._vol(cid)
+        items = {k[len(rel) + 1 :]: v for k, v in vol.items() if k.startswith(rel + "/")}
+        if not items:
+            raise NotFound(f"{path} not found")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for name, data in items.items():
+                info = tarfile.TarInfo(f"{top}/{name}")
+                info.size, info.mtime = len(data), 1700000000
+                tar.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
     def remove_path(self, cid, path):
         rel = path.removeprefix("/root/.picoclaw/")
         vol = self._vol(cid)
@@ -657,3 +678,111 @@ def test_batch_and_duplicate_without_telegram(authed, fake, token):
         headers=H,
     ).json()  # fmt: skip
     assert not out["ok"] and "allowed" in out["error"].lower()
+
+
+@pytest.fixture
+def netlify_fake(monkeypatch):
+    import sys
+
+    sys.path.insert(0, "tests")
+    from fake_netlify import FakeNetlify
+
+    from app.settings import get_settings
+
+    f = FakeNetlify()
+    monkeypatch.setattr(get_settings(), "netlify_api_base", f.url)
+    yield f
+    f.close()
+
+
+def _write_site(fake, agent_name, files):
+    vol = fake.volume_files[f"picoclaw-{agent_name}-data"]
+    for k, v in files.items():
+        vol[f"workspace/site/{k}"] = v
+
+
+def test_publish_site_to_netlify(authed, fake, netlify_fake, token):
+    from fake_netlify import GOOD_TOKEN
+
+    aid = _create(authed, token, "bot-one")
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 400 and "Netlify token" in r.json()["detail"]
+
+    r = authed.put("/api/settings/netlify", json={"token": "wrong", "prefix": "me"}, headers=H)
+    assert r.status_code == 400 and "rejected" in r.json()["detail"]
+    r = authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
+    assert r.status_code == 200 and r.json()["account"] == {"name": "Test User"} and GOOD_TOKEN not in r.text
+
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 400 and "no site/ folder" in r.json()["detail"]
+    _write_site(fake, "bot-one", {"about.html": b"<p>about</p>"})
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 400 and "index.html is missing" in r.json()["detail"]
+
+    _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>", "css/style.css": b"h1{}"})
+    st = authed.get(f"/api/agents/{aid}/site").json()
+    assert st["configured"] and st["has_index"] and st["files"] == 3 and st["published"] is None
+
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 200, r.text
+    pub = r.json()["published"]
+    assert pub["url"] == "https://me-bot-one.netlify.app" and pub["files"] == 3
+    (site,) = netlify_fake.sites.values()
+    assert site["files"] == {"index.html": b"<h1>Hi</h1>", "css/style.css": b"h1{}", "about.html": b"<p>about</p>"}
+    skill = fake.volume_files["picoclaw-bot-one-data"]["workspace/skills/website/SKILL.md"].decode()
+    assert "live at https://me-bot-one.netlify.app" in skill  # the agent knows its address
+
+    # Republish: same Netlify site, new deploy with the new content.
+    _write_site(fake, "bot-one", {"index.html": b"<h1>v2</h1>"})
+    authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert len(netlify_fake.sites) == 1 and len(netlify_fake.deploys) == 2
+    assert next(iter(netlify_fake.sites.values()))["files"]["index.html"] == b"<h1>v2</h1>"
+
+    # Deleted on Netlify's side: the next publish creates a new site.
+    netlify_fake.sites.clear()
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 200 and len(netlify_fake.sites) == 1
+
+    r = authed.post(f"/api/agents/{aid}/site/unpublish", headers=H)
+    assert r.status_code == 200 and r.json()["published"] is None and netlify_fake.sites == {}
+    skill = fake.volume_files["picoclaw-bot-one-data"]["workspace/skills/website/SKILL.md"].decode()
+    assert "not published yet" in skill
+
+
+def test_site_name_taken_and_delete_agent_removes_site(authed, fake, netlify_fake, token):
+    from fake_netlify import GOOD_TOKEN
+
+    authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
+    aid = _create(authed, token, "taken-agent")  # me-taken-agent belongs to someone else
+    _write_site(fake, "taken-agent", {"index.html": b"x"})
+    pub = authed.post(f"/api/agents/{aid}/site/publish", headers=H).json()["published"]
+    assert pub["site_name"] == "me-taken-agent-2"
+    assert len(netlify_fake.sites) == 1
+    authed.delete(f"/api/agents/{aid}", headers=H)
+    assert netlify_fake.sites == {}  # deleting the agent removes its website
+
+
+def test_build_zip_skips_links_and_unsafe_paths():
+    import io
+    import tarfile
+    import zipfile
+
+    from app.services.netlify import NetlifyError, build_zip
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data in {"site/index.html": b"hi", "site/a/b.txt": b"b"}.items():
+            i = tarfile.TarInfo(name)
+            i.size = len(data)
+            tar.addfile(i, io.BytesIO(data))
+        link = tarfile.TarInfo("site/secrets")
+        link.type, link.linkname = tarfile.SYMTYPE, "/root/.picoclaw/config.json"
+        tar.addfile(link)
+        evil = tarfile.TarInfo("site/../config.json")
+        evil.size = 1
+        tar.addfile(evil, io.BytesIO(b"x"))
+    z, info = build_zip(buf.getvalue(), max_files=100, max_bytes=10_000)
+    assert sorted(zipfile.ZipFile(io.BytesIO(z)).namelist()) == ["a/b.txt", "index.html"]
+    assert info["has_index"] and len(info["skipped"]) == 2
+    with pytest.raises(NetlifyError, match="too large"):
+        build_zip(buf.getvalue(), max_files=100, max_bytes=2)

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import crypto
-from ..models import Agent, AgentSecret, AgentStatus, Event
+from ..models import Agent, AgentSecret, AgentStatus, Event, PublishedSite
 from ..settings import get_settings
 from .docker_service import PICOCLAW_HOME, DockerService
 from . import openrouter
@@ -391,6 +391,10 @@ class AgentService:
             self._create_and_start(agent, agent.image, seed_files)
             if self._await_health(agent, "created"):
                 self._refresh_balance_quietly(agent)
+                try:
+                    self.ensure_website_skill(agent)
+                except Exception:  # noqa: BLE001
+                    log.exception("website skill failed for %s", agent.name)
         except Exception as e:  # noqa: BLE001 - surface any Docker error to the UI
             log.exception("provisioning %s failed", agent.name)
             self._set_error(agent, f"Provisioning failed: {e}")
@@ -532,6 +536,144 @@ class AgentService:
         self._refresh_balance_quietly(agent)
         return agent
 
+    # ---------- website (Netlify) ----------
+    WEBSITE_SKILL = "workspace/skills/website/SKILL.md"
+
+    def _website_skill(self, agent: Agent) -> bytes:
+        rec = self.db.get(PublishedSite, agent.id)
+        if rec:
+            when = rec.published_at.strftime("%Y-%m-%d %H:%M UTC") if rec.published_at else ""
+            desc = f"Build websites in site/. Your website is live at {rec.url}"
+            status = f"Your website is published at **{rec.url}** (last published {when}). Give the user this address when they ask where it is."
+        else:
+            desc = "Build websites in the site/ folder (site/index.html is the home page); the user publishes them"
+            status = "Your website is not published yet."
+        text = f"""---
+name: website
+description: "{desc}"
+---
+
+# Building a website
+
+Maintained by Agent Manager. Do not edit.
+
+- Put every file of the website in the `site/` folder of your workspace: `site/index.html` is the home page, then e.g. `site/style.css`, `site/app.js`, `site/img/logo.png`.
+- Static sites only: HTML, CSS, JavaScript, images, fonts. No server-side code (no PHP, Node or Python servers, no database): forms cannot store data.
+- Keep everything inside `site/`: images and other files must be in the folder, not only on other websites. Links may be relative (`about.html`) or start at the root (`/about.html`); both work.
+- You cannot publish the site yourself. When it is ready, tell the user to open Agent Manager, go to this agent, the **Site** tab, and press **Publish**. Each publish replaces the live site with what is in `site/` at that moment.
+- {status}
+"""
+        return text.encode()
+
+    def ensure_website_skill(self, agent: Agent) -> None:
+        if not agent.container_id or agent.status in (AgentStatus.CREATING, AgentStatus.DELETING):
+            return
+        content = self._website_skill(agent)
+        if self.docker.read_file(agent.container_id, f"{PICOCLAW_HOME}/{self.WEBSITE_SKILL}") != content:
+            self.docker.write_files(agent.container_id, {self.WEBSITE_SKILL: content})
+
+    def site_status(self, agent_id: str) -> dict:
+        from . import netlify
+
+        agent = self.get(agent_id)
+        files = [f for f in self.list_files(agent_id) if f["path"].startswith("site/")] if agent.container_id else []
+        rec = self.db.get(PublishedSite, agent.id)
+        return {
+            "configured": bool(netlify.get_config(self.db)["token"]),
+            "files": len(files),
+            "bytes": sum(f["size"] for f in files),
+            "has_index": any(f["path"] == "site/index.html" for f in files),
+            "last_modified": max((f["modified"] for f in files), default=None),
+            "published": None
+            if rec is None
+            else {
+                "url": rec.url,
+                "site_name": rec.site_name,
+                "admin_url": rec.admin_url,
+                "files": rec.files,
+                "bytes": rec.bytes,
+                "published_at": rec.published_at.isoformat() if rec.published_at else None,
+            },
+        }
+
+    def publish_site(self, agent_id: str) -> dict:
+        from docker.errors import NotFound
+
+        from . import netlify
+
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        cfg = netlify.get_config(self.db)
+        if not cfg["token"]:
+            raise AgentError("Add your Netlify token in Settings first", 400)
+        try:
+            raw = self.docker.get_archive(cid, f"{WORKSPACE}/site")
+        except NotFound:
+            raise AgentError("There is no site/ folder yet. Ask the agent to build the website first.", 400) from None
+        try:
+            zip_bytes, info = netlify.build_zip(
+                raw, max_files=self.s.site_max_files, max_bytes=self.s.site_max_mb * 1024 * 1024
+            )
+            if not info["has_index"]:
+                raise AgentError("site/index.html is missing: the site needs a home page", 400)
+            rec = self.db.get(PublishedSite, agent.id)
+            if rec and netlify.get_site(cfg["token"], rec.netlify_site_id) is None:
+                self.db.delete(rec)  # deleted on Netlify's side: start over
+                self.db.commit()
+                rec = None
+            if rec is None:
+                site = None
+                for attempt in range(5):
+                    try:
+                        site = netlify.create_site(cfg["token"], netlify.site_name_for(cfg["prefix"], agent.name, attempt))
+                        break
+                    except netlify.NameTaken:
+                        continue
+                if site is None:
+                    raise AgentError("Those site names are taken on Netlify. Set a different prefix in Settings.", 409)
+                rec = PublishedSite(
+                    agent_id=agent.id,
+                    netlify_site_id=site["id"],
+                    site_name=site.get("name", ""),
+                    url=site.get("ssl_url") or site.get("url") or "",
+                    admin_url=site.get("admin_url") or "",
+                )
+                self.db.add(rec)
+                self.db.commit()  # keep the site even if the first deploy fails, so a retry reuses it
+            deploy = netlify.deploy_zip(cfg["token"], rec.netlify_site_id, zip_bytes)
+        except netlify.NetlifyError as e:
+            _event(self.db, agent, "publish_failed", str(e))
+            self.db.commit()
+            raise AgentError(str(e), e.status_code) from None
+        rec.last_deploy_id = deploy.get("id", "")
+        rec.files, rec.bytes = info["files"], info["bytes"]
+        rec.published_at = datetime.now(timezone.utc)
+        _event(self.db, agent, "published", f"{rec.url} ({info['files']} files)")
+        self.db.commit()
+        self.ensure_website_skill(agent)
+        return {**self.site_status(agent_id), "skipped": info["skipped"]}
+
+    def unpublish_site(self, agent_id: str) -> dict:
+        from . import netlify
+
+        agent = self.get(agent_id)
+        rec = self.db.get(PublishedSite, agent.id)
+        if rec is None:
+            raise AgentError("This agent has no published site", 404)
+        cfg = netlify.get_config(self.db)
+        if not cfg["token"]:
+            raise AgentError("Add your Netlify token in Settings first", 400)
+        try:
+            netlify.delete_site(cfg["token"], rec.netlify_site_id)
+        except netlify.NetlifyError as e:
+            raise AgentError(str(e), e.status_code) from None
+        url = rec.url
+        self.db.delete(rec)
+        _event(self.db, agent, "unpublished", url)
+        self.db.commit()
+        self.ensure_website_skill(agent)
+        return self.site_status(agent_id)
+
     # ---------- OpenRouter balance ----------
     def refresh_balance(self, agent: Agent) -> dict | None:
         """Fetch the balance and (re)write the agent's balance skill if it changed.
@@ -567,6 +709,10 @@ class AgentService:
                 self.refresh_balance(agent)
             except Exception:  # noqa: BLE001
                 log.exception("balance refresh failed for %s", agent.name)
+            try:
+                self.ensure_website_skill(agent)  # also brings older agents up to date
+            except Exception:  # noqa: BLE001
+                log.exception("website skill update failed for %s", agent.name)
 
     # ---------- web chat ----------
     def chat_endpoint(self, agent_id: str) -> tuple[str, str, str]:
@@ -794,6 +940,21 @@ class AgentService:
             raise AgentError("Agent is still being created; try again in a moment", 409)
         agent.status = AgentStatus.DELETING
         self.db.commit()
+        rec = self.db.get(PublishedSite, agent.id)
+        if rec is not None:
+            from . import netlify
+
+            token = netlify.get_config(self.db)["token"]
+            try:
+                if not token:
+                    raise netlify.NetlifyError("no Netlify token")
+                netlify.delete_site(token, rec.netlify_site_id)
+            except netlify.NetlifyError as e:
+                log.warning("could not delete Netlify site %s: %s", rec.site_name, e)
+                self.db.add(
+                    Event(agent_id=agent.id, agent_name=agent.name, action="unpublish_failed",
+                          details=f"{rec.url} is still on Netlify: {e}")  # fmt: skip
+                )
         if agent.container_id:
             self.docker.stop(agent.container_id)
             self.docker.remove_container(agent.container_id)
