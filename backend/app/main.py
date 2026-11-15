@@ -106,9 +106,18 @@ async def _balance_loop(interval: int) -> None:
         await asyncio.sleep(interval)
 
 
+def _join_chat_network() -> None:
+    try:
+        docker_service().ensure_chat_network()
+    except Exception as e:  # noqa: BLE001 - Docker may be briefly unavailable; chat retries on use
+        log.warning("could not join the chat network at startup: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_engine()
+    if os.environ.get("AGENT_MANAGER_DISABLE_RECONCILER") != "1":
+        await asyncio.to_thread(_join_chat_network)
     tasks = []
     if os.environ.get("AGENT_MANAGER_DISABLE_RECONCILER") != "1":
         tasks.append(asyncio.create_task(_reconcile_loop(get_settings().reconcile_interval)))
@@ -157,19 +166,19 @@ def create_app():
     if os.path.isdir(dist):
         app.mount("/assets", StaticFiles(directory=os.path.join(dist, "assets")), name="assets")
 
-        with open(os.path.join(dist, "index.html")) as fh:
-            index_html = fh.read()
         # Tell the SPA where it lives: <base> makes the relative asset URLs
         # resolve correctly on deep links, __BASE__ prefixes API/router paths.
         inject = f'<base href="{s.base_path}/" /><script>window.__BASE__ = {json.dumps(s.base_path)};</script>'
-        index_html = index_html.replace("<head>", "<head>" + inject, 1)
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str):
             f = os.path.join(dist, path)
             if path and os.path.isfile(f) and os.path.commonpath([dist, os.path.abspath(f)]) == dist:
                 return FileResponse(f)
-            return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
+            # Read per request (it's tiny) so a rebuilt frontend never points at deleted assets.
+            with open(os.path.join(dist, "index.html")) as fh:
+                html = fh.read().replace("<head>", "<head>" + inject, 1)
+            return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     return PrefixMiddleware(app, s.base_path) if s.base_path else app
 

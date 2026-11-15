@@ -82,6 +82,13 @@ The bot answers only the users in "Allowed Telegram users".
 ## Features
 
 - **Agents:** create, start, stop, restart, edit and delete; live logs; CPU and memory usage; event history.
+- **Web chat (Chat tab):** talk to any agent from the site, with live streamed replies, separate conversations and history kept on the server. If the phone disconnects mid-reply, the reply is still saved.
+  - **How it connects:** it uses PicoClaw's built-in `pico` channel. The manager reaches each agent over an internal Docker network (`picoclaw-chat`, no internet access), and each agent has its own random token. Agents created before this feature get an **Enable chat** button, which restarts them once.
+  - **Files to the agent:** attach with 📎, drag-and-drop or paste. Files are saved in the agent's workspace under `uploads/`, and the agent is told their paths. Images are also sent inline, so vision models can see them.
+  - **Files from the agent:** the agent sends files with its `send_file` tool. The manager keeps a copy under `/data/chat-files`, because PicoClaw deletes its own copy after about 30 minutes.
+  - **Not backed up yet:** chat history and files sent by agents are not included in backups. The workspace, including `uploads/`, is.
+- **Telegram is optional:** an agent can be web-chat only. You can connect or disconnect a bot later in Settings. "Allowed Telegram users" is required only when a bot is connected.
+- **Files tab:** browse the agent's workspace, and upload, download or delete files.
 - **Persona tab:** edit the agent's `AGENT.md` (instructions), `SOUL.md` (personality), `USER.md`, `HEARTBEAT.md` (periodic tasks) and `memory/MEMORY.md`. PicoClaw re-reads these files on change, so no restart is needed.
 - **Telegram alerts** (Settings): a dedicated bot messages you when an agent goes down, when it recovers, and when an upgrade fails. At most one "down" alert per agent per 15 minutes; if the agent is still down after that, you get one reminder.
 - **OpenRouter balance:** for agents on OpenRouter, the manager checks the balance every 5 minutes (`BALANCE_INTERVAL`) using the agent's own key. It writes the result to an `openrouter-balance` skill in the agent's workspace, and the remaining credit appears in the skill's description, which is in the agent's system prompt. So the agent can answer "how much credit is left?" without any tool call. The file is rewritten only when the figures change. The balance also shows on the agent page.

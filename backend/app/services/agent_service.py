@@ -581,6 +581,8 @@ class AgentService:
             raise ChatUnavailable("Chat is not enabled for this agent yet")
         if not agent.container_id or agent.status not in (AgentStatus.RUNNING, AgentStatus.ERROR):
             raise ChatUnavailable(f"The agent is {agent.status}")
+        # A recreated manager container (after an update) must re-join the chat network.
+        self.docker.ensure_chat_network()
         addr = self.docker.chat_address(agent.container_id)
         if not addr:
             # Older containers: attach them to the chat network on first use.

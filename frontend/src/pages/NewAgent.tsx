@@ -22,6 +22,7 @@ export default function NewAgent() {
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [useTelegram, setUseTelegram] = useState(false);
   const [f, setF] = useState({
     name: "",
     description: "",
@@ -57,8 +58,8 @@ export default function NewAgent() {
       name: checkName(f.name),
       model: required(f.model, "Enter the model name."),
       api_key: f.provider === "ollama" ? "" : required(f.api_key, "Paste the API key for this provider."),
-      telegram_token: checkToken(f.telegram_token),
-      allow_from: checkAllowFrom(f.allow_from),
+      telegram_token: useTelegram ? checkToken(f.telegram_token) : "",
+      allow_from: useTelegram ? checkAllowFrom(f.allow_from) : "",
       mem_limit: checkMem(f.mem_limit),
       cpus: checkCpus(f.cpus),
     });
@@ -84,8 +85,8 @@ export default function NewAgent() {
         model: f.model.trim(),
         api_key: f.api_key.trim(),
         api_base: f.api_base.trim(),
-        telegram_token: f.telegram_token.trim(),
-        allow_from: f.allow_from.split(/[\s,]+/).filter(Boolean),
+        telegram_token: useTelegram ? f.telegram_token.trim() : "",
+        allow_from: useTelegram ? f.allow_from.split(/[\s,]+/).filter(Boolean) : [],
         exec_enabled: f.exec_enabled,
         mem_limit: f.mem_limit.trim().toLowerCase() || null,
         cpus: f.cpus ? Number(f.cpus) : null,
@@ -145,30 +146,41 @@ export default function NewAgent() {
         </section>
 
         <section>
-          <h3>3. Telegram</h3>
-          <Field
-            label="Bot token"
-            error={errors.telegram_token}
-            hint={
-              <>
-                Create a bot with <span className="mono">@BotFather</span> → <span className="mono">/newbot</span>. Each agent needs its own bot.
-              </>
-            }
-          >
-            <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" placeholder="123456789:AA…" />
-          </Field>
-          <Field
-            label="Allowed Telegram users"
-            error={errors.allow_from}
-            hint={
-              <>
-                Numeric user IDs or usernames, comma or space separated. The bot ignores everyone else. Get your ID from{" "}
-                <span className="mono">@userinfobot</span>.
-              </>
-            }
-          >
-            <input value={f.allow_from} onChange={set("allow_from")} placeholder="123456789, @alice" autoCapitalize="none" autoCorrect="off" />
-          </Field>
+          <h3>3. How to talk to it</h3>
+          <p className="muted small" style={{ margin: 0 }}>
+            Every agent has a chat on this site (Chat tab), with file sharing. You can also connect a Telegram bot, now or later.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={useTelegram} onChange={(e) => setUseTelegram(e.target.checked)} />
+            <span>Also connect a Telegram bot</span>
+          </label>
+          {useTelegram && (
+            <>
+              <Field
+                label="Bot token"
+                error={errors.telegram_token}
+                hint={
+                  <>
+                    Create a bot with <span className="mono">@BotFather</span> → <span className="mono">/newbot</span>. Each agent needs its own bot.
+                  </>
+                }
+              >
+                <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" placeholder="123456789:AA…" />
+              </Field>
+              <Field
+                label="Allowed Telegram users"
+                error={errors.allow_from}
+                hint={
+                  <>
+                    Numeric user IDs or usernames, comma or space separated. The bot ignores everyone else. Get your ID from{" "}
+                    <span className="mono">@userinfobot</span>.
+                  </>
+                }
+              >
+                <input value={f.allow_from} onChange={set("allow_from")} placeholder="123456789, @alice" autoCapitalize="none" autoCorrect="off" />
+              </Field>
+            </>
+          )}
         </section>
 
         <section>

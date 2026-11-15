@@ -195,6 +195,7 @@ class _Session:
     reader: asyncio.Task | None = None
     last_activity: float = field(default_factory=time.monotonic)
     typing: bool = False
+    closing: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -362,7 +363,20 @@ class ChatHub:
             if s.upstream is conn:
                 s.upstream = None
                 s.typing = False
-                await self._broadcast(s, {"type": "status", "payload": {"connected": False, "reason": "Connection to the agent closed"}})
+                await self._broadcast(s, {"type": "status", "payload": {"connected": False, "reason": "Reconnecting to the agent…"}})
+                if s.browsers and not s.closing:
+                    asyncio.create_task(self._reconnect(s))
+
+    async def _reconnect(self, s: _Session) -> None:
+        """The agent restarted or the connection dropped: retry while someone is watching."""
+        delay = 2.0
+        while s.browsers and s.upstream is None and not s.closing:
+            await asyncio.sleep(delay)
+            await self._ensure_upstream(s)
+            if s.upstream is not None:
+                await self._broadcast(s, {"type": "status", "payload": {"connected": True, "typing": False}})
+                return
+            delay = min(delay * 1.5, 15.0)
 
     def _keep_attachments(self, s: _Session, attachments: list[dict]) -> list[dict]:
         """Copy files the agent sent out of PicoClaw's short-lived media store."""
@@ -418,6 +432,7 @@ class ChatHub:
             for key, s in list(self._sessions.items()):
                 if not s.browsers and now - s.last_activity > IDLE_CLOSE_SECONDS:
                     self._sessions.pop(key, None)
+                    s.closing = True
                     if s.upstream is not None:
                         try:
                             await s.upstream.close()
@@ -428,6 +443,7 @@ class ChatHub:
         """Close all sessions of an agent (deleted, restarted, chat re-enabled)."""
         for key, s in list(self._sessions.items()):
             if key[0] == agent_id and s.upstream is not None:
+                # Browsers stay; the reader's reconnect loop brings the session back.
                 try:
                     await s.upstream.close()
                 except Exception:  # noqa: BLE001

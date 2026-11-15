@@ -307,6 +307,22 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                     break
                 await asyncio.sleep(0.1)
             await asyncio.sleep(0.3)
+            # The agent restarts mid-conversation (e.g. settings saved): the hub reconnects by itself.
+            n = len(b.got)
+            await asyncio.to_thread(svc.restart, agent.id)
+            for _ in range(100):
+                if any(m == {"type": "status", "payload": {"connected": True, "typing": False}} for m in b.got[n:]):
+                    break
+                await asyncio.sleep(0.2)
+            else:
+                raise AssertionError(f"did not reconnect: {b.got[n:]}")
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u3", "payload": {"content": "after restart"}}))
+            for _ in range(50):
+                if any(m["type"] == "message.update" and m["payload"]["content"] == "echo: after restart" for m in b.got):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("no reply after reconnect")
             await hub.drop_agent(agent.id)
             return b.got
 
@@ -344,3 +360,66 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
             svc.delete(a.id)
         db.close()
     assert chat_mod.history(agent.id, "s1") == []  # transcript removed with the agent
+
+
+def test_real_docker_enable_chat_on_older_agent(token):
+    import asyncio
+
+    from app.services import chat as chat_mod
+    from app.services.agent_service import _config_files
+
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(
+        name="it-old", description="", provider="deepseek", model="deepseek-chat",
+        api_key="sk-x", api_base="", telegram_token=token, allow_from=["42"],
+    )  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        # Make it look like an agent from before web chat: no pico token, not on the chat network.
+        agent.secrets = [s for s in agent.secrets if s.kind != "pico_token"]
+        db.commit()
+        d.write_files(agent.container_id, _config_files(agent))
+        d.client.networks.get(get_settings().chat_network).disconnect(agent.container_id)
+        svc.restart(agent.id)
+        assert agent.status == "running"
+        with pytest.raises(chat_mod.ChatUnavailable, match="not enabled"):
+            svc.chat_endpoint(agent.id)
+
+        svc.enable_chat(agent.id)
+        assert agent.status == "running", agent.status_detail
+        cfg = json.loads(d.read_file(agent.container_id, "/root/.picoclaw/config.json"))
+        assert set(cfg["channel_list"]) == {"telegram", "pico"}  # Telegram kept
+
+        async def talk():
+            got = []
+
+            class B:
+                async def send_text(self, t):
+                    got.append(json.loads(t))
+
+            def resolve(aid):
+                s2 = session_factory()()
+                try:
+                    return AgentService(s2, DockerService()).chat_endpoint(aid)
+                finally:
+                    s2.close()
+
+            hub = chat_mod.ChatHub(resolve, DockerService)
+            s = await hub.join(agent.id, "x", B())
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "1", "payload": {"content": "hi"}}))
+            for _ in range(40):
+                if any(m["type"] == "message.update" for m in got):
+                    break
+                await asyncio.sleep(0.1)
+            await hub.drop_agent(agent.id)
+            return got
+
+        got = asyncio.run(talk())
+        assert any(m["type"] == "message.update" and m["payload"]["content"] == "echo: hi" for m in got), got
+    finally:
+        for a in svc.all():
+            svc.delete(a.id)
+        db.close()

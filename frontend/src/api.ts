@@ -16,6 +16,8 @@ export type Agent = {
   api_key_masked: string;
   telegram_token_masked: string;
   has_openrouter_management_key: boolean;
+  telegram_enabled: boolean;
+  chat_enabled: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -82,6 +84,28 @@ export type Balance = {
   stale_since?: string;
 };
 
+export type ChatAttachment = {
+  type?: string;
+  url: string;
+  filename: string;
+  content_type?: string;
+  size?: number;
+  path?: string;
+  error?: string;
+};
+export type ChatMessage = {
+  message_id: string;
+  role: "user" | "agent" | "system";
+  kind: string;
+  content: string;
+  attachments: ChatAttachment[];
+  created_at?: string;
+  pending?: boolean;
+};
+export type ChatSession = { session_id: string; title: string; updated_at: string; messages: number };
+export type Uploaded = { path: string; name: string; size: number; content_type: string };
+export type WorkspaceFile = { path: string; size: number; modified: number };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -124,6 +148,28 @@ export const api = {
   stats: (id: string) => request<Stats>("GET", `/agents/${id}/stats`),
   balance: (id: string, refresh = false) =>
     request<Balance>("GET", `/agents/${id}/balance${refresh ? "?refresh=1" : ""}`),
+  chatSessions: (id: string) => request<ChatSession[]>("GET", `/agents/${id}/chat/sessions`),
+  chatHistory: (id: string, session: string) =>
+    request<ChatMessage[]>("GET", `/agents/${id}/chat/history?session_id=${encodeURIComponent(session)}`),
+  enableChat: (id: string) => request<Agent>("POST", `/agents/${id}/chat/enable`),
+  files: (id: string) => request<WorkspaceFile[]>("GET", `/agents/${id}/files`),
+  deleteFile: (id: string, path: string) => request<void>("DELETE", `/agents/${id}/files?path=${encodeURIComponent(path)}`),
+  uploadFile: async (id: string, file: File, folder = "uploads") => {
+    const res = await fetch(
+      `${BASE}/api/agents/${id}/files/upload?filename=${encodeURIComponent(file.name)}&folder=${folder}`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "agent-manager", "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, String(data?.detail ?? res.statusText));
+    return data as Uploaded;
+  },
+  fileUrl: (id: string, path: string, inline = false) =>
+    `${BASE}/api/agents/${id}/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`,
   persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
   savePersona: (id: string, name: string, content: string) =>
     request("PUT", `/agents/${id}/persona/${name}`, { content }),

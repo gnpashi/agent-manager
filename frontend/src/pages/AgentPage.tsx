@@ -2,6 +2,8 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Agent, AgentEvent, BASE, Balance, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
+import Chat from "./Chat";
+import Files from "./Files";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 
 export default function AgentPage() {
@@ -12,7 +14,8 @@ export default function AgentPage() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"logs" | "persona" | "settings" | "events">("logs");
+  type Tab = "chat" | "files" | "logs" | "persona" | "settings" | "events";
+  const [chosenTab, setTab] = useState<Tab | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [versions, setVersions] = useState<Versions | null>(null);
   const [upgradeTo, setUpgradeTo] = useState<string | null>(null);
@@ -88,6 +91,8 @@ export default function AgentPage() {
   }
 
   const transitional = ["creating", "starting", "deleting"].includes(agent.status);
+  // Chat is the default view; until the user picks a tab.
+  const tab: Tab = chosenTab ?? "chat";
   const s = stats?.stats;
   // Offer the newest known image that differs from what the agent runs.
   const candidate = [versions?.latest?.image, versions?.default_image].find((i) => i && i !== agent.image) ?? null;
@@ -161,7 +166,10 @@ export default function AgentPage() {
       )}
 
       <div className="stats">
-        <Stat label="Telegram bot" value={agent.telegram_bot_username ? `@${agent.telegram_bot_username}` : "—"} />
+        <Stat
+          label="Telegram bot"
+          value={agent.telegram_bot_username ? `@${agent.telegram_bot_username}` : agent.telegram_enabled ? "connected" : "web chat only"}
+        />
         <Stat label="Model" value={`${agent.provider}/${agent.model}`} mono />
         <Stat label="Memory" value={s ? `${fmtBytes(s.memory_bytes)} / ${fmtBytes(s.memory_limit_bytes)}` : agent.mem_limit} />
         <Stat label="CPU" value={s ? `${s.cpu_percent.toFixed(1)}%` : `${agent.cpus} cores max`} />
@@ -184,13 +192,15 @@ export default function AgentPage() {
       </div>
 
       <div className="tabs">
-        {(["logs", "persona", "settings", "events"] as const).map((t) => (
+        {(["chat", "files", "logs", "persona", "settings", "events"] as const).map((t) => (
           <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
             {t[0].toUpperCase() + t.slice(1)}
           </button>
         ))}
       </div>
 
+      {tab === "chat" && <Chat agent={agent} onEnable={(a) => setAgent(a)} />}
+      {tab === "files" && <Files agent={agent} />}
       {tab === "logs" && <Logs agentId={agent.id} running={agent.status === "running" || agent.status === "error"} />}
       {tab === "persona" && <Persona agentId={agent.id} disabled={transitional} />}
       {tab === "settings" && <Settings agent={agent} onSaved={(a) => setAgent(a)} />}
@@ -280,7 +290,7 @@ function DuplicateDialog({
         noValidate
         onSubmit={async (e) => {
           e.preventDefault();
-          const errs = clean({ name: checkName(name), token: checkToken(token) });
+          const errs = clean({ name: checkName(name), token: checkToken(token, false) });
           setErrors(errs);
           if (Object.keys(errs).length) {
             focusFirstError();
@@ -306,13 +316,13 @@ function DuplicateDialog({
       >
         <h2>Duplicate {agent.name}</h2>
         <p className="small muted">
-          Copies the model, API key, allowed users and resources. The copy needs its own Telegram bot (create one with{" "}
-          <span className="mono">@BotFather</span>).
+          Copies the model, API key, allowed users and resources. To use Telegram, the copy needs its own bot (create one
+          with <span className="mono">@BotFather</span>).
         </p>
         <Field label="New agent name" error={errors.name}>
           <input value={name} onChange={(e) => setName(normalizeName(e.target.value))} autoCapitalize="none" autoCorrect="off" />
         </Field>
-        <Field label="New bot token" error={errors.token}>
+        <Field label="Telegram bot token (optional)" hint="Leave empty for a web-chat-only copy." error={errors.token}>
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} className="mono" autoComplete="off" placeholder="123456789:AA…" />
         </Field>
         <Field label="API key (optional)" hint={`Leave empty to reuse ${agent.api_key_masked || "the same key"}.`}>
@@ -593,6 +603,10 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  const [removeTg, setRemoveTg] = useState(false);
+  const [connectTg, setConnectTg] = useState(false);
+  // Will a Telegram bot be connected after saving?
+  const telegramActive = (agent.telegram_enabled && !removeTg) || (!agent.telegram_enabled && connectTg);
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({
     description: agent.description,
@@ -620,8 +634,8 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
     e.preventDefault();
     const errs = clean({
       model: required(f.model, "Enter the model name."),
-      allow_from: checkAllowFrom(f.allow_from),
-      telegram_token: checkToken(f.telegram_token, false),
+      allow_from: telegramActive ? checkAllowFrom(f.allow_from) : "",
+      telegram_token: connectTg && !agent.telegram_enabled ? checkToken(f.telegram_token, true) : checkToken(f.telegram_token, false),
     });
     setErrors(errs);
     if (Object.keys(errs).length) {
@@ -638,14 +652,17 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
         model: f.model,
         api_base: f.api_base,
         api_key: f.api_key || null,
-        telegram_token: f.telegram_token || null,
-        allow_from: f.allow_from.split(/[\s,]+/).filter(Boolean),
+        telegram_token: telegramActive && f.telegram_token ? f.telegram_token : null,
+        remove_telegram: removeTg,
+        allow_from: telegramActive ? f.allow_from.split(/[\s,]+/).filter(Boolean) : null,
         exec_enabled: f.exec_enabled,
         openrouter_management_key: f.openrouter_management_key || null,
       });
       onSaved(a);
       setSaved(true);
       setF((p) => ({ ...p, api_key: "", telegram_token: "", openrouter_management_key: "" }));
+      setRemoveTg(false);
+      setConnectTg(false);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -676,17 +693,48 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
       <Field label="API base URL (optional)">
         <input value={f.api_base} onChange={set("api_base")} className="mono" />
       </Field>
-      <div className="grid-2">
-        <Field label="API key" hint={agent.api_key_masked ? `Current: ${agent.api_key_masked}. Leave empty to keep.` : "Leave empty to keep."}>
-          <input type="password" value={f.api_key} onChange={set("api_key")} autoComplete="off" className="mono" />
-        </Field>
-        <Field label="Telegram bot token" hint={`Current: ${agent.telegram_token_masked}. Leave empty to keep.`} error={errors.telegram_token}>
-          <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" />
-        </Field>
-      </div>
-      <Field label="Allowed Telegram users" error={errors.allow_from}>
-        <input value={f.allow_from} onChange={set("allow_from")} />
+      <Field label="API key" hint={agent.api_key_masked ? `Current: ${agent.api_key_masked}. Leave empty to keep.` : "Leave empty to keep."}>
+        <input type="password" value={f.api_key} onChange={set("api_key")} autoComplete="off" className="mono" />
       </Field>
+
+      <div className="subsection">
+        <div className="row between">
+          <strong>Telegram</strong>
+          {agent.telegram_enabled && !removeTg && (
+            <button type="button" className="btn sm danger-ghost" onClick={() => setRemoveTg(true)}>
+              Disconnect bot
+            </button>
+          )}
+        </div>
+        {agent.telegram_enabled && removeTg && (
+          <div className="info">
+            @{agent.telegram_bot_username || "the bot"} will be disconnected when you save. Web chat keeps working.{" "}
+            <button type="button" className="link" onClick={() => setRemoveTg(false)}>
+              Undo
+            </button>
+          </div>
+        )}
+        {!agent.telegram_enabled && (
+          <label className="check">
+            <input type="checkbox" checked={connectTg} onChange={(e) => setConnectTg(e.target.checked)} />
+            <span>Connect a Telegram bot</span>
+          </label>
+        )}
+        {telegramActive && (
+          <>
+            <Field
+              label="Bot token"
+              hint={agent.telegram_enabled ? `Current: ${agent.telegram_token_masked}. Leave empty to keep.` : "From @BotFather → /newbot."}
+              error={errors.telegram_token}
+            >
+              <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" placeholder="123456789:AA…" />
+            </Field>
+            <Field label="Allowed Telegram users" hint="IDs or @usernames. The bot ignores everyone else." error={errors.allow_from}>
+              <input value={f.allow_from} onChange={set("allow_from")} placeholder="123456789, @alice" />
+            </Field>
+          </>
+        )}
+      </div>
       {(f.provider === "openrouter" || f.api_base.includes("openrouter.ai")) && (
         <Field
           label="OpenRouter management key (optional)"

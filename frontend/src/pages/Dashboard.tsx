@@ -93,7 +93,9 @@ export default function Dashboard() {
                     <td>
                       <StatusBadge status={a.status} />
                     </td>
-                    <td>{a.telegram_bot_username ? `@${a.telegram_bot_username}` : <span className="muted">—</span>}</td>
+                    <td>
+                      {a.telegram_bot_username ? `@${a.telegram_bot_username}` : <span className="muted">{a.telegram_enabled ? "connected" : "web chat only"}</span>}
+                    </td>
                     <td className="mono small">
                       {a.provider}/{a.model}
                     </td>

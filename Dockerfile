@@ -11,7 +11,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     FRONTEND_DIST=/app/frontend/dist \
     DATABASE_URL=sqlite:////data/agent-manager.db \
-    BACKUP_DIR=/data/backups
+    BACKUP_DIR=/data/backups \
+    CHAT_FILES_DIR=/data/chat-files
 WORKDIR /app/backend
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

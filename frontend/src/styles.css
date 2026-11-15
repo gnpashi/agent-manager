@@ -633,3 +633,285 @@ tr.clickable:hover td {
   border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 5%, var(--bg));
 }
+
+.subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+/* ---------- chat ---------- */
+.chat {
+  display: flex;
+  flex-direction: column;
+  height: min(72vh, 760px);
+  min-height: 420px;
+  overflow: hidden;
+  position: relative;
+}
+.chat.dragging::after {
+  content: "Drop files to attach";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border: 2px dashed var(--primary);
+  border-radius: var(--radius);
+  font-weight: 600;
+  pointer-events: none;
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.chat-sessions {
+  width: auto;
+  max-width: 260px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.chat-head > span {
+  margin-left: auto;
+}
+.chat-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-empty {
+  margin: auto;
+  text-align: center;
+  max-width: 420px;
+}
+.msg {
+  display: flex;
+}
+.msg.user {
+  justify-content: flex-end;
+}
+.msg.pending {
+  opacity: 0.65;
+}
+.bubble {
+  max-width: min(78%, 680px);
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.msg.user .bubble {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+.msg.user .bubble a {
+  color: inherit;
+}
+.msg-system {
+  align-self: center;
+  font-size: 12px;
+  color: var(--danger);
+}
+.msg-meta {
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 78%;
+}
+.msg-meta summary {
+  cursor: pointer;
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
+}
+.md pre {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 10px;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 12px;
+}
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+}
+.md table {
+  border-collapse: collapse;
+}
+.md td,
+.md th {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+}
+.md img {
+  max-width: 100%;
+}
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.img-attachment img {
+  max-width: 220px;
+  max-height: 220px;
+  border-radius: 8px;
+  display: block;
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.msg.user .file-chip {
+  background: color-mix(in srgb, #fff 18%, transparent);
+  border-color: color-mix(in srgb, #fff 35%, transparent);
+  color: inherit;
+}
+.typing-dots {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 0;
+}
+.typing-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: blink 1.2s infinite;
+}
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@keyframes blink {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px 0;
+  border-top: 1px solid var(--border);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  max-width: 100%;
+}
+.chip img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.chip.error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.chip-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-x {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 16px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid var(--border);
+}
+.composer textarea {
+  flex: 1;
+  resize: none;
+  min-height: 38px;
+  max-height: 160px;
+  line-height: 1.4;
+}
+.composer .attach {
+  padding: 7px 10px;
+}
+.chat > .alert {
+  margin: 0 10px 10px;
+}
+/* ---------- files ---------- */
+.files-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.files-head > input {
+  flex: 1;
+  min-width: 140px;
+}
+.files-card .pad {
+  padding: 16px;
+}
+.file-path {
+  word-break: break-all;
+}
+@media (max-width: 640px) {
+  .chat {
+    height: calc(100dvh - 120px);
+    min-height: 360px;
+  }
+  .bubble {
+    max-width: 88%;
+  }
+  .files-table th:nth-child(3),
+  .files-table td:nth-child(3) {
+    display: none;
+  }
+}
+.msg.user .muted {
+  color: inherit;
+  opacity: 0.8;
+}

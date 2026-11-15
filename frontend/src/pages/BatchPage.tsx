@@ -7,13 +7,14 @@ const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
 type Line = { line: number; name: string; telegram_token: string; raw: string };
 
-// One bot per line: "TOKEN" or "name TOKEN" (space, tab or comma separated).
+// One agent per line: "name" (web chat only), "TOKEN" (Telegram bot) or "name TOKEN".
+// Anything that looks like "123:ABC" is treated as a token, so a typo still gets checked.
 function parseLines(text: string): Line[] {
   const out: Line[] = [];
   text.split("\n").forEach((raw, i) => {
     const parts = raw.split(/[\s,;]+/).filter(Boolean);
     if (parts.length === 0 || raw.trim().startsWith("#")) return;
-    const token = parts.find((p) => TOKEN_RE.test(p)) ?? parts[parts.length - 1];
+    const token = parts.find((p) => TOKEN_RE.test(p) || /^\d+:/.test(p)) ?? "";
     const name = parts.find((p) => p !== token) ?? "";
     out.push({ line: i + 1, name: name.toLowerCase(), telegram_token: token, raw });
   });
@@ -115,9 +116,10 @@ export default function BatchPage() {
         </Link>
         <h1>Create agents in bulk</h1>
         <p className="muted">
-          Each agent needs its own Telegram bot. Create them in <span className="mono">@BotFather</span> (
-          <span className="mono">/newbot</span>), then paste one token per line. Names come from the bots' usernames
-          unless you write <span className="mono">name token</span> on a line.
+          One agent per line. Write just a <span className="mono">name</span> for an agent you'll talk to on this site,
+          or add a Telegram bot token (from <span className="mono">@BotFather</span> → <span className="mono">/newbot</span>
+          , one bot per agent): <span className="mono">name token</span>, or only the token and the name comes from the
+          bot's username.
         </p>
       </div>
 
@@ -165,7 +167,10 @@ export default function BatchPage() {
             <Field label="API key" hint={template ? `Empty = same key as ${template.name}` : "Shared by all agents in this batch."}>
               <input type="password" value={f.api_key} onChange={set("api_key")} className="mono" autoComplete="off" />
             </Field>
-            <Field label="Allowed Telegram users" hint={template ? `Empty = ${template.allow_from.join(", ")}` : "IDs or @usernames"}>
+            <Field
+              label="Allowed Telegram users"
+              hint={template ? `Empty = ${template.allow_from.join(", ") || "none"}` : "Needed only for lines with a bot token. IDs or @usernames."}
+            >
               <input value={f.allow_from} onChange={set("allow_from")} placeholder={template ? template.allow_from.join(", ") : "123456789, @alice"} />
             </Field>
           </div>
@@ -180,13 +185,13 @@ export default function BatchPage() {
         </section>
 
         <section>
-          <h3>2. Bots ({lines.length})</h3>
+          <h3>2. Agents ({lines.length})</h3>
           <textarea
             className="mono tokens"
             value={tokens}
             onChange={(e) => setTokens(e.target.value)}
             spellCheck={false}
-            placeholder={"123456789:AAH…\n987654321:AAF…\nsupport-2 555555555:AAE…"}
+            placeholder={"research-helper\nwriter\nsupport-bot 555555555:AAE…\n987654321:AAF…"}
           />
         </section>
 
@@ -211,7 +216,7 @@ export default function BatchPage() {
                       <tr key={l.line}>
                         <td className="small muted">{l.line}</td>
                         <td className="mono small">{r?.name || "—"}</td>
-                        <td className="small">{r?.bot_username ? `@${r.bot_username}` : "—"}</td>
+                        <td className="small">{r?.bot_username ? `@${r.bot_username}` : l.telegram_token ? "—" : <span className="muted">web chat only</span>}</td>
                         <td className={`small ${r?.error ? "error-text" : "ok"}`}>{r ? r.error || "OK" : "not checked"}</td>
                       </tr>
                     );
@@ -241,7 +246,7 @@ export default function BatchPage() {
         {!canCreate && busy === null && !(result?.ok && checkedKey !== currentKey) && (
           <p className="small muted right">
             {lines.length === 0
-              ? "Paste at least one bot token to continue."
+              ? "Add at least one line to continue."
               : !result || checkedKey !== currentKey
                 ? "Click Check first. Create is enabled once every line passes."
                 : "Fix the lines marked in red, then Check again."}
