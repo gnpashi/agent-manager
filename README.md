@@ -89,7 +89,7 @@ The bot answers only the users in "Allowed Telegram users".
   - **Not backed up yet:** chat history and files sent by agents are not included in backups. The workspace, including `uploads/`, is.
   - **While the agent works:** only the typing dots show. Once the answer is in, its thinking and tool calls are folded into **Show steps** above it.
   - **Conversations (☰):** switch, rename or delete conversations, and search all of them. A search result opens the conversation at that message. Deleting removes the transcript and the files the agent sent in it. The agent's own memory of the conversation, inside its workspace, stays.
-  - **Copy:** every message and every code block has a Copy button.
+  - **Copy:** every code block has a Copy button.
   - **Time:** every message shows when it was sent.
   - **Jump to the end:** when you scroll up, an arrow button takes you back down, and it says "New" if an answer arrived meanwhile.
   - **Retry / Edit:** under your last message, once the agent is done. Retry sends it again; Edit puts it back in the box (files included) to change and send. The agent keeps the earlier message in its memory.

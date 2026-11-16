@@ -967,7 +967,6 @@ function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
         ) : (
           <span title={m.created_at ? new Date(m.created_at).toLocaleString() : undefined}>{msgTime(m.created_at)}</span>
         )}
-        {m.content.trim() && !placeholder && !m.pending && <CopyButton text={m.content} className="msg-copy" label="Copy message" />}
         {actions && (
           <>
             <button type="button" className="msg-copy" onClick={() => actions.resend(m)} title="Send this message again">
@@ -982,34 +981,6 @@ function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
         )}
       </div>
     </div>
-  );
-}
-
-function CopyButton({ text, className, label }: { text: string; className: string; label: string }) {
-  const [done, setDone] = useState<boolean | null>(null);
-  return (
-    <button
-      type="button"
-      className={className}
-      title={label}
-      aria-label={label}
-      onClick={async () => {
-        setDone(await copyText(text));
-        setTimeout(() => setDone(null), 1500);
-      }}
-    >
-      {done === null ? (
-        <>
-          <Icon name="copy" size={13} /> Copy
-        </>
-      ) : done ? (
-        <>
-          <Icon name="check" size={13} /> Copied
-        </>
-      ) : (
-        "Couldn't copy"
-      )}
-    </button>
   );
 }
 
