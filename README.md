@@ -92,6 +92,12 @@ The bot answers only the users in "Allowed Telegram users".
   - **Snapshots:** nothing goes live until you press Publish again. Unpublish, or deleting the agent, removes the Netlify site.
   - **Setup:** add a Netlify personal access token and a name prefix in **Settings**. The token stays encrypted on the server, and agents never see it.
   - **Static sites only:** HTML, CSS, JavaScript and assets. No server-side code.
+- **Agents publish their own website:** every new agent gets a `publish_website` tool, and you can ask it in chat to "publish the site". The tool is an MCP server inside the admin app, at `/internal/mcp`.
+  - **How the agent reaches it:** over the internal chat network, at `http://agent-manager:8000`.
+  - **Security:** each agent has its own token and can publish only its own site. The Netlify token never leaves the manager.
+  - **Limits:** at most one publish per 20 seconds, and 50 per day, per agent.
+  - **Existing agents:** turn it on in the Site tab, under "Let the agent publish by itself" (this restarts the agent).
+  - **Self-healing:** PicoClaw connects to its MCP servers only once, at startup. If the manager is unreachable at that moment, the agent's message loop never starts. The manager therefore restarts any agent that started without connecting, and only agents that have connected before.
 - **Telegram is optional:** an agent can be web-chat only. You can connect or disconnect a bot later in Settings. "Allowed Telegram users" is required only when a bot is connected.
 - **Files tab:** browse the agent's workspace, and upload, download or delete files.
 - **Persona tab:** edit the agent's `AGENT.md` (instructions), `SOUL.md` (personality), `USER.md`, `HEARTBEAT.md` (periodic tasks) and `memory/MEMORY.md`. PicoClaw re-reads these files on change, so no restart is needed.

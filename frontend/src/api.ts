@@ -18,6 +18,7 @@ export type Agent = {
   has_openrouter_management_key: boolean;
   telegram_enabled: boolean;
   chat_enabled: boolean;
+  self_publish: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -190,6 +191,7 @@ export const api = {
     `${BASE}/api/agents/${id}/files/download?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`,
   site: (id: string) => request<SiteStatus>("GET", `/agents/${id}/site`),
   publishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/publish`),
+  setSelfPublish: (id: string, enabled: boolean) => request<Agent>("POST", `/agents/${id}/site/self-publish`, { enabled }),
   unpublishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/unpublish`),
   netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
   saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),

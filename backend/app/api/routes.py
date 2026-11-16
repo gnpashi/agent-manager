@@ -507,6 +507,15 @@ def publish_site(agent_id: str, svc: AgentService = Depends(service)):
     return _call(svc.publish_site, agent_id)
 
 
+class SelfPublishIn(BaseModel):
+    enabled: bool
+
+
+@router.post("/agents/{agent_id}/site/self-publish", response_model=AgentOut, dependencies=[Depends(require_admin)])
+def self_publish(agent_id: str, body: SelfPublishIn, svc: AgentService = Depends(service)):
+    return AgentOut.of(_call(svc.set_self_publish, agent_id, body.enabled))
+
+
 @router.post("/agents/{agent_id}/site/unpublish", dependencies=[Depends(require_admin)])
 def unpublish_site(agent_id: str, svc: AgentService = Depends(service)):
     return _call(svc.unpublish_site, agent_id)

@@ -141,6 +141,9 @@ def create_app():
         https_only=s.secure_cookies,
     )
     app.include_router(router)
+    from .api.mcp import router as mcp_router
+
+    app.include_router(mcp_router)  # agents' tools; admin app only, never the public portal
 
     # Docker unreachable (daemon down, socket proxy stopped): say so instead of
     # a bare "Internal Server Error".

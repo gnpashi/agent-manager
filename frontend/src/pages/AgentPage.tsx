@@ -201,7 +201,7 @@ export default function AgentPage() {
       </div>
 
       {tab === "chat" && <Chat agent={agent} onEnable={(a) => setAgent(a)} />}
-      {tab === "site" && <Site agent={agent} onAskAgent={() => setTab("chat")} />}
+      {tab === "site" && <Site agent={agent} onAskAgent={() => setTab("chat")} onAgent={(a) => setAgent(a)} />}
       {tab === "files" && <Files agent={agent} />}
       {tab === "logs" && <Logs agentId={agent.id} running={agent.status === "running" || agent.status === "error"} />}
       {tab === "persona" && <Persona agentId={agent.id} disabled={transitional} />}

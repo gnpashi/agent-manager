@@ -4,7 +4,17 @@ import { Agent, SiteStatus, api, fmtBytes, fmtTime } from "../api";
 import { ErrorBox } from "../components";
 
 // The agent's website: what's in its site/ folder, and its Netlify copy.
-export default function Site({ agent, onAskAgent }: { agent: Agent; onAskAgent: () => void }) {
+export default function Site({
+  agent,
+  onAskAgent,
+  onAgent,
+}: {
+  agent: Agent;
+  onAskAgent: () => void;
+  onAgent: (a: Agent) => void;
+}) {
+  const [toggling, setToggling] = useState(false);
+  const [target, setTarget] = useState(false); // shown while the restart is in progress
   const [st, setSt] = useState<SiteStatus | null>(null);
   const [busy, setBusy] = useState<"publish" | "unpublish" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +109,40 @@ export default function Site({ agent, onAskAgent }: { agent: Agent; onAskAgent: 
             )}
           </div>
         )}
+      </section>
+
+      <section>
+        <h3>Publishing by the agent</h3>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={toggling ? target : agent.self_publish}
+            disabled={toggling || agent.status === "creating"}
+            onChange={async (e) => {
+              const enabled = e.target.checked;
+              setTarget(enabled);
+              setToggling(true);
+              setError(null);
+              try {
+                onAgent(await api.setSelfPublish(agent.id, enabled));
+              } catch (err) {
+                setError((err as Error).message);
+              } finally {
+                setToggling(false);
+              }
+            }}
+          />
+          <span>
+            Let the agent publish by itself{" "}
+            <span className="muted small">
+              {toggling
+                ? "(restarting the agent…)"
+                : agent.self_publish
+                  ? "(it has a publish_website tool: ask it in chat, for example \"publish the site\")"
+                  : "(changing this restarts the agent for a few seconds)"}
+            </span>
+          </span>
+        </label>
       </section>
 
       {!st.configured && (

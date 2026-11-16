@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     openrouter_api_base: str = "https://openrouter.ai/api/v1"
     balance_interval: int = 300
 
+    # MCP tools the manager offers its agents (reached over the chat network).
+    agent_mcp_url: str = "http://agent-manager:8000/internal/mcp"
+
     # Public user portal (app.portal_main, its own port)
     portal_base_path: str = ""
     portal_title: str = "Chat"

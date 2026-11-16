@@ -14,6 +14,7 @@ LABEL = "agent-manager"
 LABEL_ID = "agent-manager.id"
 PICOCLAW_HOME = "/root/.picoclaw"
 HEALTH_URL = "http://127.0.0.1:18790/health"
+MANAGER_ALIAS = "agent-manager"
 
 
 class DockerService:
@@ -34,9 +35,14 @@ class DockerService:
             )
         me = self._own_container()
         if me is not None:
-            net.reload()
-            if me.id not in {c.id for c in net.containers}:
-                net.connect(me)
+            # Agents reach the manager (MCP tools) as http://agent-manager:8000.
+            me.reload()
+            attached = me.attrs["NetworkSettings"]["Networks"].get(self.s.chat_network)
+            if attached is not None and MANAGER_ALIAS not in (attached.get("Aliases") or []):
+                net.disconnect(me)  # attached by an older version without the alias
+                attached = None
+            if attached is None:
+                net.connect(me, aliases=[MANAGER_ALIAS])
 
     def _own_container(self):
         """The manager's own container when it runs in Docker, else None."""

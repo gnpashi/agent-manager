@@ -36,6 +36,8 @@ class AgentConfigInput:
     api_base: str = ""
     exec_enabled: bool = False
     pico_token: str = ""  # enables the built-in "pico" WebSocket channel used by the web chat
+    mcp_url: str = ""  # Agent Manager's MCP server (publish_website tool); "" = off
+    mcp_token: str = ""
     extra_tools: dict = field(default_factory=dict)
 
 
@@ -59,6 +61,20 @@ def build_config(cfg: AgentConfigInput) -> dict:
     }
     if cfg.api_base:
         model_entry["api_base"] = cfg.api_base
+
+    tools: dict = {"exec": {"enabled": cfg.exec_enabled}, **cfg.extra_tools}
+    if cfg.mcp_url and cfg.mcp_token:
+        tools["mcp"] = {
+            "enabled": True,
+            "servers": {
+                "agent-manager": {
+                    "enabled": True,
+                    "type": "http",  # streamable HTTP, request/response (no standalone SSE)
+                    "url": cfg.mcp_url,
+                    "headers": {"Authorization": f"Bearer {cfg.mcp_token}"},
+                }
+            },
+        }
 
     channels: dict = {}
     if cfg.telegram_token:
@@ -99,7 +115,7 @@ def build_config(cfg: AgentConfigInput) -> dict:
         },
         "model_list": [model_entry],
         "channel_list": channels,
-        "tools": {"exec": {"enabled": cfg.exec_enabled}, **cfg.extra_tools},
+        "tools": tools,
         "gateway": {
             "host": "0.0.0.0",
             "port": GATEWAY_PORT,

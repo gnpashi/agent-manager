@@ -37,6 +37,9 @@ ALERT_COOLDOWN = timedelta(minutes=15)
 #               so a crash loop doesn't alert on every restart)
 #   _down_open: agents we told the admin are down and haven't reported recovered yet
 _last_down: dict[str, datetime] = {}
+# (agent_id, container StartedAt) -> self-heal restarts done for that start
+_mcp_heals: dict[tuple[str, str], int] = {}
+MCP_GRACE = timedelta(seconds=90)
 _down_open: set[str] = set()
 IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]{2,254}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$")
@@ -92,8 +95,24 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
         api_base=agent.api_base,
         exec_enabled=agent.exec_enabled,
         pico_token=_secret(agent, "pico_token"),
+        mcp_url=get_settings().agent_mcp_url if _secret(agent, "mcp_token") else "",
+        mcp_token=_secret(agent, "mcp_token"),
     )
     return {"config.json": render_config(cfg), ".security.yml": SECURITY_YML}
+
+
+def parse_docker_time(value: str) -> datetime | None:
+    """Docker timestamps have nanoseconds ("2026-11-16T10:00:00.123456789Z");
+    Python parses at most microseconds."""
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$", value or "")
+    if not m:
+        return None
+    frac = (m.group(2) or "")[:6].ljust(6, "0")
+    tz = m.group(3) or "Z"
+    try:
+        return datetime.fromisoformat(f"{m.group(1)}.{frac}{'+00:00' if tz == 'Z' else tz}")
+    except ValueError:
+        return None
 
 
 def _no_telegram_hash(agent_id: str) -> str:
@@ -223,6 +242,7 @@ class AgentService:
         if telegram_token:
             _set_secret(agent, "telegram_token", telegram_token)
         _set_secret(agent, "pico_token", _new_pico_token())
+        _set_secret(agent, "mcp_token", _new_pico_token())  # agent can publish its own website
         self.db.add(agent)
         _event(self.db, agent, "create_requested", f"{provider}/{model}")
         self.db.commit()
@@ -372,6 +392,7 @@ class AgentService:
             if row["_token"]:
                 _set_secret(agent, "telegram_token", row["_token"])
             _set_secret(agent, "pico_token", _new_pico_token())
+            _set_secret(agent, "mcp_token", _new_pico_token())
             self.db.add(agent)
             _event(self.db, agent, "create_requested", f"{s['provider']}/{s['model']} (batch)")
             agents.append(agent)
@@ -548,6 +569,17 @@ class AgentService:
         else:
             desc = "Build websites in the site/ folder (site/index.html is the home page); the user publishes them"
             status = "Your website is not published yet."
+        if _secret(agent, "mcp_token"):
+            publish_line = (
+                "To publish (or update) the site, call the `publish_website` tool: it uploads `site/` and returns the "
+                "public address. Each publish replaces the live site with what is in `site/` at that moment. "
+                "Publish when the user asks you to, not after every small change."
+            )
+        else:
+            publish_line = (
+                "You cannot publish the site yourself. When it is ready, tell the user to open Agent Manager, go to "
+                "this agent, the **Site** tab, and press **Publish**."
+            )
         text = f"""---
 name: website
 description: "{desc}"
@@ -560,7 +592,7 @@ Maintained by Agent Manager. Do not edit.
 - Put every file of the website in the `site/` folder of your workspace: `site/index.html` is the home page, then e.g. `site/style.css`, `site/app.js`, `site/img/logo.png`.
 - Static sites only: HTML, CSS, JavaScript, images, fonts. No server-side code (no PHP, Node or Python servers, no database): forms cannot store data.
 - Keep everything inside `site/`: images and other files must be in the folder, not only on other websites. Links may be relative (`about.html`) or start at the root (`/about.html`); both work.
-- You cannot publish the site yourself. When it is ready, tell the user to open Agent Manager, go to this agent, the **Site** tab, and press **Publish**. Each publish replaces the live site with what is in `site/` at that moment.
+- {publish_line}
 - {status}
 """
         return text.encode()
@@ -652,6 +684,24 @@ Maintained by Agent Manager. Do not edit.
         self.db.commit()
         self.ensure_website_skill(agent)
         return {**self.site_status(agent_id), "skipped": info["skipped"]}
+
+    def set_self_publish(self, agent_id: str, enabled: bool) -> Agent:
+        """Give (or take away) the agent's publish_website tool. Restarts it."""
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        has = bool(_secret(agent, "mcp_token"))
+        if enabled and not has:
+            _set_secret(agent, "mcp_token", _new_pico_token())
+        elif not enabled and has:
+            agent.secrets = [s for s in agent.secrets if s.kind != "mcp_token"]
+        _event(self.db, agent, "self_publish", "on" if enabled else "off")
+        self.db.commit()
+        self.docker.write_files(cid, _config_files(agent))
+        self.ensure_website_skill(agent)
+        if agent.status != AgentStatus.STOPPED:
+            self.docker.restart(cid)
+            self._await_health(agent, "restarted")
+        return agent
 
     def unpublish_site(self, agent_id: str) -> dict:
         from . import netlify
@@ -967,6 +1017,39 @@ Maintained by Agent Manager. Do not edit.
 
         delete_agent_chat(aid)
 
+    # ---------- MCP self-healing ----------
+    def _heal_missing_mcp(self, agent: Agent, info: dict) -> None:
+        """PicoClaw connects to its MCP servers once, when it starts; if the
+        manager was unreachable then (e.g. everything booting at once), the agent
+        runs but its message loop never starts. Restart such an agent once the
+        manager is up.
+
+        Only for agents seen connecting before (so this PicoClaw version does
+        connect at start), and at most twice per container start."""
+        from ..api.mcp import last_init
+
+        if not _secret(agent, "mcp_token") or not info.get("started_at"):
+            return
+        started = parse_docker_time(info["started_at"])
+        if started is None:
+            return
+        now = datetime.now(timezone.utc)
+        seen = last_init(self.db, agent.id)
+        if seen is None or seen >= started or now - started < MCP_GRACE:
+            return
+        key = (agent.id, info["started_at"])
+        tries = _mcp_heals.get(key, 0)
+        if tries >= 2:
+            return
+        _mcp_heals[key] = tries + 1
+        log.warning("%s started without reaching the manager's tools; restarting it", agent.name)
+        _event(self.db, agent, "restarted", "The agent started while Agent Manager was unreachable (its tools would be missing).")
+        self.db.commit()
+        try:
+            self.docker.restart(agent.container_id)
+        except Exception:  # noqa: BLE001
+            log.exception("restart of %s failed", agent.name)
+
     # ---------- reconcile ----------
     def reconcile(self) -> dict:
         """Sync DB status with Docker reality. Returns a summary."""
@@ -1008,6 +1091,8 @@ Maintained by Agent Manager. Do not edit.
                 agent.status, agent.status_detail = new, detail
                 summary["updated"] += 1
             self._alert_recovered_if_healthy(agent, info["health"] if info else None)
+            if info and agent.status == AgentStatus.RUNNING:
+                self._heal_missing_mcp(agent, info)
             if agent.status == AgentStatus.ERROR and agent.id not in _down_open:
                 # A crash suppressed by the cooldown (or after a recovery) is reported once it expires.
                 self._alert_down(agent, agent.status_detail, still=True)
