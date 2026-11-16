@@ -249,6 +249,25 @@ func picoLoop(c net.Conn, r *bufio.Reader) {
 		n++
 		id := fmt.Sprintf("reply-%d-%d", time.Now().UnixNano(), n)
 		picoSend(c, "typing.start", nil)
+		if strings.Contains(content, "think") {
+			// A turn like the real gateway's: placeholder, reasoning, a tool call,
+			// a gap in the typing signal, then the placeholder becomes the answer.
+			ph := id + "-ph"
+			picoSend(c, "message.create", map[string]any{"message_id": ph, "content": "Thinking... 💭", "placeholder": true})
+			time.Sleep(300 * time.Millisecond)
+			picoSend(c, "message.create", map[string]any{"message_id": id + "-th", "content": "The user wants", "kind": "thought", "thought": true})
+			time.Sleep(300 * time.Millisecond)
+			picoSend(c, "message.update", map[string]any{"message_id": id + "-th", "content": "The user wants me to look at the site first.", "kind": "thought", "thought": true})
+			picoSend(c, "message.create", map[string]any{"message_id": id + "-tc", "content": "", "kind": "tool_calls",
+				"tool_calls": []map[string]any{{"id": "call_1", "type": "function", "function": map[string]any{"name": "read_file", "arguments": `{"path": "site/index.html"}`}}}})
+			picoSend(c, "typing.stop", nil)
+			time.Sleep(1200 * time.Millisecond)
+			picoSend(c, "typing.start", nil)
+			time.Sleep(600 * time.Millisecond)
+			picoSend(c, "message.update", map[string]any{"message_id": ph, "content": "Done thinking: **all good**."})
+			picoSend(c, "typing.stop", nil)
+			continue
+		}
 		reply := "echo: " + strings.SplitN(content, "\n", 2)[0]
 		if len(media) > 0 {
 			reply += fmt.Sprintf(" | got %d image(s)", len(media))

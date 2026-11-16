@@ -323,6 +323,13 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no reply after reconnect")
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u4", "payload": {"content": "think hard"}}))
+            for _ in range(60):
+                if any(m["type"] == "message.update" and m["payload"].get("content") == "Done thinking: **all good**." for m in b.got):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("no answer to the thinking turn")
             await hub.drop_agent(agent.id)
             return b.got
 
@@ -347,6 +354,15 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
         assert any(h["role"] == "agent" and h["attachments"] for h in hist)
         assert hist[0]["attachments"][0]["filename"] == "notes.txt"
         assert chat_mod.sessions(agent.id)[0]["title"] == "hello"
+        # The thinking turn: the tool call is readable, steps keep their kind, the placeholder becomes the answer.
+        tc = next(m for m in got if m["payload"] and m["payload"].get("kind") == "tool_calls")
+        assert tc["payload"]["content"] == '🔧 read_file(path="site/index.html")'
+        kinds = {h["content"]: h["kind"] for h in chat_mod.history(agent.id, "s1") if h["role"] == "agent"}
+        assert kinds['🔧 read_file(path="site/index.html")'] == "tool_calls"
+        assert kinds["The user wants me to look at the site first."] == "thought"
+        assert kinds["Done thinking: **all good**."] == ""
+        assert "Thinking... 💭" not in kinds
+
 
         files = {f["path"] for f in svc.list_files(agent.id)}
         assert {"uploads/notes.txt", "uploads/notes-2.txt", "uploads/pic.png", "AGENTS.md"} <= files

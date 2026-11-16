@@ -73,6 +73,30 @@ def _human(n: int) -> str:
     return str(n)
 
 
+def format_tool_calls(calls) -> str:
+    """PicoClaw sends tool calls as payload.tool_calls (name + JSON arguments)
+    with no text; make them readable for the chat and the stored history."""
+    lines = []
+    for c in calls if isinstance(calls, list) else []:
+        fn = (c or {}).get("function") or {}
+        name = fn.get("name") or "tool"
+        args = fn.get("arguments") or ""
+        try:
+            parsed = json.loads(args) if args else {}
+            if isinstance(parsed, dict):
+                args = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in parsed.items())
+        except ValueError:
+            pass
+        if len(args) > 300:
+            args = args[:300] + "…"
+        line = f"🔧 {name}({args})"
+        why = ((c or {}).get("extra_content") or {}).get("tool_feedback_explanation")
+        if why:
+            line += f" — {why}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------------- transcript
 def _db():
     return session_factory()()
@@ -98,6 +122,8 @@ def record(agent_id: str, session_id: str, msg_type: str, payload: dict, role: s
         else:
             content = str(payload.get("content") or "")
             kind = str(payload.get("kind") or ("thought" if payload.get("thought") else ""))
+            if payload.get("placeholder"):
+                kind = "placeholder"  # "Thinking…" stand-in, later edited into the answer
         if not mid:
             return
         row = db.scalars(select(ChatMessage).where(ChatMessage.agent_id == agent_id, ChatMessage.message_id == mid)).first()
@@ -117,6 +143,8 @@ def record(agent_id: str, session_id: str, msg_type: str, payload: dict, role: s
             row.content = content
             if kind:
                 row.kind = kind
+            elif row.kind == "placeholder":
+                row.kind = ""  # the placeholder became the real answer
             if payload.get("attachments"):
                 row.attachments = payload["attachments"]
         db.commit()
@@ -350,6 +378,10 @@ class ChatHub:
                 if t in ("typing.start", "typing.stop"):
                     s.typing = t == "typing.start"
                 elif t in ("message.create", "message.update", "message.delete", "error"):
+                    if payload.get("tool_calls"):
+                        text = format_tool_calls(payload["tool_calls"])
+                        payload["content"] = "\n".join(x for x in (str(payload.get("content") or "").strip(), text) if x)
+                        msg["payload"] = payload
                     if payload.get("attachments"):
                         payload["attachments"] = await asyncio.to_thread(self._keep_attachments, s, payload["attachments"])
                         msg["payload"] = payload

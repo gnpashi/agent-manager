@@ -144,15 +144,32 @@ export default function Chat({
             setTyping(false);
             break;
           case "message.create":
-          case "message.update":
-            upsert({
-              message_id: String(p.message_id),
-              role: "agent",
-              kind: p.kind !== undefined ? String(p.kind) : p.thought ? "thought" : undefined,
-              content: p.content !== undefined ? String(p.content) : undefined,
-              attachments: p.attachments as ChatAttachment[] | undefined,
+          case "message.update": {
+            const kind =
+              p.kind !== undefined ? String(p.kind) : p.thought ? "thought" : p.placeholder ? "placeholder" : undefined;
+            const id = String(p.message_id);
+            setMessages((list) => {
+              const i = list.findIndex((x) => x.message_id === id);
+              const prev = i === -1 ? null : list[i];
+              const next: ChatMessage = {
+                role: "agent",
+                kind: "",
+                content: "",
+                attachments: [],
+                ...(prev ?? {}),
+                message_id: id,
+                pending: false,
+                ...(kind !== undefined ? { kind } : prev?.kind === "placeholder" ? { kind: "" } : {}),
+                ...(p.content !== undefined ? { content: String(p.content) } : {}),
+                ...(p.attachments !== undefined ? { attachments: p.attachments as ChatAttachment[] } : {}),
+              } as ChatMessage;
+              if (i === -1) return [...list, next];
+              const copy = list.slice();
+              copy[i] = next;
+              return copy;
             });
             break;
+          }
           case "message.delete":
             setMessages((list) => list.filter((m) => m.message_id !== p.message_id));
             break;
@@ -220,6 +237,10 @@ export default function Chat({
         .catch((e) => setPending((p) => p.map((x) => (x.key === key ? { ...x, status: "error", error: e.message } : x))));
     }
   }
+
+  // While the agent works: only the dots. Its thinking and tool steps are folded
+  // into a collapsed "Show steps" above the answer once the turn is done.
+  const { items, awaiting } = useMemo(() => groupTurns(messages, typing), [messages, typing]);
 
   const uploading = pending.some((p) => p.status === "uploading");
   const ready = pending.filter((p) => p.status === "done");
@@ -353,10 +374,10 @@ export default function Chat({
             an image.
           </div>
         )}
-        {messages.map((m) => (
-          <Message key={m.message_id} m={m} />
-        ))}
-        {typing && (
+        {items.map((it) =>
+          it.type === "steps" ? <Steps key={it.key} steps={it.steps} /> : <Message key={it.m.message_id} m={it.m} />,
+        )}
+        {(typing || awaiting) && (
           <div className="msg agent">
             <div className="bubble typing-dots">
               <span />
@@ -440,6 +461,60 @@ export default function Chat({
         </button>
       </div>
       <ErrorBox error={error} />
+    </div>
+  );
+}
+
+type Item = { type: "msg"; m: ChatMessage } | { type: "steps"; key: string; steps: ChatMessage[] };
+const isStep = (m: ChatMessage) => m.role === "agent" && (m.kind === "thought" || m.kind === "tool_calls");
+const isPlaceholder = (m: ChatMessage) =>
+  m.role === "agent" && (m.kind === "placeholder" || ((m.content === "…" || m.content === "") && !m.attachments?.length));
+const AWAIT_LIMIT_MS = 10 * 60 * 1000; // stop showing dots for a reply that never came
+
+function groupTurns(messages: ChatMessage[], typing: boolean): { items: Item[]; awaiting: boolean } {
+  const lastUser = messages.map((m) => m.role).lastIndexOf("user");
+  const after = lastUser === -1 ? [] : messages.slice(lastUser + 1);
+  const answered = after.some((m) => m.role !== "user" && !isStep(m) && !isPlaceholder(m));
+  const u = lastUser === -1 ? null : messages[lastUser];
+  const recent = u ? u.pending || !u.created_at || Date.now() - new Date(u.created_at).getTime() < AWAIT_LIMIT_MS : false;
+  const awaiting = Boolean(u) && !answered && recent;
+  const working = typing || awaiting;
+
+  const items: Item[] = [];
+  let steps: ChatMessage[] = [];
+  const flush = () => {
+    if (steps.length) items.push({ type: "steps", key: `steps-${steps[0].message_id}`, steps });
+    steps = [];
+  };
+  messages.forEach((m, i) => {
+    if (isStep(m)) return void steps.push(m);
+    if (isPlaceholder(m)) return; // the dots stand in for it
+    if (m.role === "user") flush();
+    else if (m.role === "agent") flush(); // steps go right above the answer they led to
+    items.push({ type: "msg", m });
+    void i;
+  });
+  // Steps of the turn in progress stay hidden until it finishes.
+  if (!working) flush();
+  return { items, awaiting };
+}
+
+function Steps({ steps }: { steps: ChatMessage[] }) {
+  const tools = steps.filter((s) => s.kind === "tool_calls").length;
+  const label = [steps.some((s) => s.kind === "thought") && "thinking", tools && `${tools} tool call${tools > 1 ? "s" : ""}`]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="msg agent">
+      <details className="msg-meta steps">
+        <summary>Show steps ({label})</summary>
+        {steps.map((s) => (
+          <div key={s.message_id} className={`step step-${s.kind}`}>
+            <div className="step-label">{s.kind === "thought" ? "Thinking" : "Tools"}</div>
+            <div className="small pre-wrap">{s.content || "—"}</div>
+          </div>
+        ))}
+      </details>
     </div>
   );
 }

@@ -86,3 +86,21 @@ def test_allow_from_normalization():
     assert n("@alice") == "@alice"
     assert n("*") == "*"
     assert n("telegram:123") == "telegram:123"
+
+
+def test_format_tool_calls():
+    from app.services.chat import format_tool_calls
+
+    calls = [
+        {"function": {"name": "read_file", "arguments": '{"path": "a.html"}'}, "extra_content": {"tool_feedback_explanation": "checking"}},
+        {"function": {"name": "exec", "arguments": "not json"}},
+        {"function": {"name": "write_file", "arguments": json.dumps({"content": "x" * 400})}},
+        None,
+    ]
+    lines = format_tool_calls(calls).split("\n")
+    assert lines[0] == '🔧 read_file(path="a.html") — checking'
+    assert lines[1] == "🔧 exec(not json)"
+    assert lines[2].endswith("…)") and len(lines[2]) < 330
+    assert lines[3] == "🔧 tool()"
+    assert format_tool_calls("bad") == ""
+
