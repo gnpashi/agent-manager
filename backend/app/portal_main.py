@@ -28,9 +28,16 @@ async def lifespan(app: FastAPI):
     init_engine()
     # The admin app runs the reconciler, backups and balance checks; the portal
     # only needs to reach the agents' chat endpoints.
+    task = None
     if os.environ.get("AGENT_MANAGER_DISABLE_RECONCILER") != "1":
         await asyncio.to_thread(_join_chat_network)
+        from .api.routes import scheduled_listener_loop
+
+        # Users' reminders are delivered while their chat is closed.
+        task = asyncio.create_task(scheduled_listener_loop(portal=True))
     yield
+    if task:
+        task.cancel()
 
 
 def create_portal_app():

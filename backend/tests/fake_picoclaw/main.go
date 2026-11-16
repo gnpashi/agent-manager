@@ -18,8 +18,26 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+// Open pico connections per session: like the real gateway, a scheduled
+// message reaches a session only through its open connections.
+var (
+	connsMu  sync.Mutex
+	sessions = map[string]map[net.Conn]bool{}
+	writeMu  sync.Mutex
+)
+
+func broadcast(session, typ string, payload map[string]any) bool {
+	connsMu.Lock()
+	defer connsMu.Unlock()
+	for c := range sessions[session] {
+		picoSend(c, typ, payload)
+	}
+	return len(sessions[session]) > 0
+}
 
 var home = filepath.Join(os.Getenv("HOME"), ".picoclaw")
 
@@ -165,7 +183,18 @@ func servePico(token string) {
 		rw.Flush()
 		session := r.URL.Query().Get("session_id")
 		fmt.Println("pico client connected session", session)
-		go picoLoop(conn, rw.Reader)
+		connsMu.Lock()
+		if sessions[session] == nil {
+			sessions[session] = map[net.Conn]bool{}
+		}
+		sessions[session][conn] = true
+		connsMu.Unlock()
+		go func() {
+			picoLoop(conn, rw.Reader, session)
+			connsMu.Lock()
+			delete(sessions[session], conn)
+			connsMu.Unlock()
+		}()
 	})
 }
 
@@ -219,10 +248,12 @@ func wsWrite(c net.Conn, op byte, data []byte) {
 
 func picoSend(c net.Conn, typ string, payload map[string]any) {
 	b, _ := json.Marshal(map[string]any{"type": typ, "timestamp": time.Now().UnixMilli(), "payload": payload})
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	wsWrite(c, 1, b)
 }
 
-func picoLoop(c net.Conn, r *bufio.Reader) {
+func picoLoop(c net.Conn, r *bufio.Reader, session string) {
 	defer c.Close()
 	n := 0
 	for {
@@ -249,6 +280,27 @@ func picoLoop(c net.Conn, r *bufio.Reader) {
 		n++
 		id := fmt.Sprintf("reply-%d-%d", time.Now().UnixNano(), n)
 		picoSend(c, "typing.start", nil)
+		if strings.Contains(content, "remind me") {
+			// Like PicoClaw's cron tool: the job is stored in workspace/cron/jobs.json
+			// and fires later into this session (lost if nobody is connected then).
+			job := map[string]any{"version": 1, "jobs": []map[string]any{{
+				"id": "job1", "name": "reminder", "enabled": true, "deleteAfterRun": true,
+				"schedule": map[string]any{"kind": "at", "atMs": time.Now().Add(6 * time.Second).UnixMilli()},
+				"payload":  map[string]any{"kind": "agent_turn", "message": "remind", "channel": "pico", "to": "pico:" + session},
+			}}}
+			b, _ := json.Marshal(job)
+			must(os.MkdirAll(filepath.Join(home, "workspace", "cron"), 0o755))
+			must(os.WriteFile(filepath.Join(home, "workspace", "cron", "jobs.json"), b, 0o644))
+			picoSend(c, "message.create", map[string]any{"message_id": id, "content": "OK, I'll remind you."})
+			picoSend(c, "typing.stop", nil)
+			go func() {
+				time.Sleep(6 * time.Second)
+				delivered := broadcast(session, "message.create", map[string]any{"message_id": id + "-cron", "content": "⏰ Reminder: drink water"})
+				fmt.Println("cron fired for session", session, "delivered:", delivered)
+				os.Remove(filepath.Join(home, "workspace", "cron", "jobs.json"))
+			}()
+			continue
+		}
 		if strings.Contains(content, "think") {
 			// A turn like the real gateway's: placeholder, reasoning, a tool call,
 			// a gap in the typing signal, then the placeholder becomes the answer.

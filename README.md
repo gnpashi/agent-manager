@@ -93,6 +93,7 @@ The bot answers only the users in "Allowed Telegram users".
   - **Time:** every message shows when it was sent.
   - **Jump to the end:** when you scroll up, an arrow button takes you back down, and it says "New" if an answer arrived meanwhile.
   - **Retry / Edit:** under your last message, once the agent is done. Retry sends it again; Edit puts it back in the box (files included) to change and send. The agent keeps the earlier message in its memory.
+  - **Scheduled messages (reminders):** PicoClaw delivers a scheduled message only to an open connection of the conversation it was set in. The manager reads each agent's `workspace/cron/jobs.json` every minute and keeps those conversations connected, so a reminder is saved in the chat and sent as a push notification even when no chat page is open. Telegram reminders never needed this.
   - **Offline:** messages written without a connection wait ("Waiting for connection…"), also across a reload, and are sent in order when the connection is back.
   - **Images:** tap an image to see it full screen; tap again to zoom, or download it.
 - **Display (Aa in the top bar):** light, dark or automatic theme, and chat text size, remembered per device. Icons are drawn in the text color, so they look the same on every device.

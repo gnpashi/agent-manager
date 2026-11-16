@@ -337,6 +337,34 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no reply to the voice message")
+            # A reminder: scheduled in "rem", then every page is closed and the
+            # connection dropped. The manager reconnects to conversations with
+            # scheduled jobs; the reminder is saved and notified.
+            rb = Browser()
+            rs = await hub.join(agent.id, "rem", rb)
+            await hub.from_browser(rs, json.dumps({"type": "message.send", "id": "r1", "payload": {"content": "remind me to drink"}}), rb)
+            for _ in range(30):
+                if any(m["type"] == "message.create" and "remind you" in m["payload"].get("content", "") for m in rb.got):
+                    break
+                await asyncio.sleep(0.1)
+            await asyncio.sleep(3.5)  # the answer's own notification (nobody hidden: none)
+            hub.leave(rs, rb)
+            await hub.drop_session(agent.id, "rem")  # as if the idle connection was closed
+            wanted = await asyncio.to_thread(svc.scheduled_chat_sessions)
+            assert wanted == {agent.id: {"rem"}}, wanted
+            await hub.keep_listening(wanted)
+            for _ in range(100):
+                if (agent.id, "rem", "⏰ Reminder: drink water") in answered:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError(f"reminder not delivered: {answered}")
+            assert any(h["content"] == "⏰ Reminder: drink water" for h in chat_mod.history(agent.id, "rem"))
+            answered.clear()
+            await asyncio.sleep(1)
+            await hub.keep_listening(await asyncio.to_thread(svc.scheduled_chat_sessions))  # job done: unpinned
+            assert not hub._sessions[(agent.id, "rem")].pinned
+
             # A page reloaded while the agent works still knows it's working.
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u6", "payload": {"content": "think again"}}))
             await asyncio.sleep(0.5)

@@ -139,6 +139,9 @@ async def lifespan(app: FastAPI):
         if get_settings().backups_enabled:
             tasks.append(asyncio.create_task(_backup_loop()))
         tasks.append(asyncio.create_task(_balance_loop(get_settings().balance_interval)))
+        from .api.routes import scheduled_listener_loop
+
+        tasks.append(asyncio.create_task(scheduled_listener_loop(portal=False)))
     yield
     for t in tasks:
         t.cancel()

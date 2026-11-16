@@ -603,6 +603,32 @@ def chat_hub():
 
 
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+PORTAL_SESSION_RE = re.compile(r"^u[0-9a-f]{8}-")
+
+
+def scheduled_sessions_once() -> dict:
+    db = session_factory()()
+    try:
+        return AgentService(db, docker_service()).scheduled_chat_sessions()
+    finally:
+        db.close()
+
+
+async def scheduled_listener_loop(portal: bool, interval: int = 60) -> None:
+    """Keep conversations with scheduled messages connected, so a reminder is
+    saved and notified even when no chat page is open. The admin app serves
+    the admin's conversations, the portal its users' (each app knows whether
+    its own pages are being looked at)."""
+    import logging
+
+    owns = (lambda sid: bool(PORTAL_SESSION_RE.match(sid))) if portal else (lambda sid: not PORTAL_SESSION_RE.match(sid))
+    while True:
+        try:
+            wanted = await asyncio.to_thread(scheduled_sessions_once)
+            await chat_hub().keep_listening(wanted, owns)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("scheduled-message listener failed")
+        await asyncio.sleep(interval)
 
 
 def _plain(text: str, limit: int = 180) -> str:

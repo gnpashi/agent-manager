@@ -332,6 +332,9 @@ class _Session:
     closing: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     hidden: set = field(default_factory=set)  # browsers whose page is in the background
+    # Kept connected without any browser: the conversation has scheduled
+    # messages (reminders), which PicoClaw delivers only to open connections.
+    pinned: bool = False
     # The turn in progress: from the user's message until the agent's answer
     # is in and it has stopped typing.
     turn_open: bool = False
@@ -549,13 +552,13 @@ class ChatHub:
                 s.upstream = None
                 s.typing = False
                 await self._broadcast(s, {"type": "status", "payload": {"connected": False, "reason": "Reconnecting to the agent…"}})
-                if s.browsers and not s.closing:
+                if (s.browsers or s.pinned) and not s.closing:
                     asyncio.create_task(self._reconnect(s))
 
     async def _reconnect(self, s: _Session) -> None:
         """The agent restarted or the connection dropped: retry while someone is watching."""
         delay = 2.0
-        while s.browsers and s.upstream is None and not s.closing:
+        while (s.browsers or s.pinned) and s.upstream is None and not s.closing:
             await asyncio.sleep(delay)
             await self._ensure_upstream(s)
             if s.upstream is not None:
@@ -574,7 +577,13 @@ class ChatHub:
 
     def _note_answer(self, s: _Session, t: str, payload: dict) -> None:
         if not s.turn_open:
-            return
+            # A message nobody asked for right now (a scheduled reminder, a
+            # heartbeat task): handle it like an answer, so it's notified.
+            kind = str(payload.get("kind") or ("thought" if payload.get("thought") else ""))
+            content = str(payload.get("content") or "").strip()
+            if t != "message.create" or kind in STEP_KINDS or payload.get("placeholder") or not (content or payload.get("attachments")):
+                return
+            s.turn_open, s.turn_started, s.answer = True, time.monotonic(), ""
         if t == "error":
             s.answer = "⚠️ " + str(payload.get("message") or "The agent reported an error")
         elif t in ("message.create", "message.update"):
@@ -665,7 +674,7 @@ class ChatHub:
                 # A reply still being worked on keeps the connection, so it is
                 # saved (and notified) even if the phone was locked right after asking.
                 working = s.turn_open and now - s.turn_started < TURN_MAX_SECONDS
-                if not s.browsers and not working and now - s.last_activity > IDLE_CLOSE_SECONDS:
+                if not s.browsers and not s.pinned and not working and now - s.last_activity > IDLE_CLOSE_SECONDS:
                     self._sessions.pop(key, None)
                     s.closing = True
                     if s.upstream is not None:
@@ -673,6 +682,28 @@ class ChatHub:
                             await s.upstream.close()
                         except Exception:  # noqa: BLE001
                             pass
+
+    async def keep_listening(self, wanted: dict[str, set[str]], owns=lambda sid: True) -> None:
+        """Keep exactly these conversations connected without a browser
+        ({agent id: session ids}); owns(session id) limits it to the
+        conversations this app serves (admin vs portal)."""
+        for (agent_id, sid), s in list(self._sessions.items()):
+            if s.pinned and sid not in wanted.get(agent_id, set()):
+                s.pinned = False  # the reaper closes it once idle
+        for agent_id, sids in wanted.items():
+            for sid in sids:
+                if not owns(sid):
+                    continue
+                key = (agent_id, sid)
+                s = self._sessions.get(key)
+                if s is None:
+                    s = self._sessions[key] = _Session(agent_id, sid)
+                s.pinned = True
+                s.last_activity = time.monotonic()
+                if s.upstream is None or not s.reader or s.reader.done():
+                    await self._ensure_upstream(s)
+        if self._sessions and (self._reaper is None or self._reaper.done()):
+            self._reaper = asyncio.create_task(self._reap())
 
     async def drop_session(self, agent_id: str, session_id: str) -> None:
         """The conversation was deleted: disconnect it and tell open tabs."""

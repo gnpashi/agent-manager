@@ -624,6 +624,37 @@ Maintained by Agent Manager. Do not edit.
         if self.docker.read_file(agent.container_id, f"{PICOCLAW_HOME}/{self.WEBSITE_SKILL}") != content:
             self.docker.write_files(agent.container_id, {self.WEBSITE_SKILL: content})
 
+    # ---------- scheduled messages ----------
+    CRON_STORE = f"{PICOCLAW_HOME}/workspace/cron/jobs.json"
+
+    def scheduled_chat_sessions(self) -> dict[str, set[str]]:
+        """{agent id: web chat sessions with enabled scheduled jobs}. PicoClaw's
+        cron delivers into the conversation the job was made in, and only if a
+        connection to it is open at that moment, so the chat hub keeps these
+        conversations connected."""
+        import json
+
+        out: dict[str, set[str]] = {}
+        for agent in self.all():
+            if agent.status != AgentStatus.RUNNING or not agent.container_id or not _secret(agent, "pico_token"):
+                continue
+            try:
+                raw = self.docker.read_file(agent.container_id, self.CRON_STORE)
+                jobs = json.loads(raw).get("jobs") or [] if raw else []
+            except Exception:  # noqa: BLE001 - no file yet, unreadable, container busy
+                continue
+            sids = set()
+            for job in jobs:
+                payload = (job or {}).get("payload") or {}
+                to = str(payload.get("to") or "")
+                if job.get("enabled") and payload.get("channel") == "pico" and to.startswith("pico:"):
+                    sid = to[len("pico:") :]
+                    if re.match(r"^[A-Za-z0-9_-]{1,64}$", sid):
+                        sids.add(sid)
+            if sids:
+                out[agent.id] = sids
+        return out
+
     # ---------- local time ----------
     TIME_SKILL = "workspace/skills/local-time/SKILL.md"
 
