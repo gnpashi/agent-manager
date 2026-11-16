@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Agent, SiteStatus, api, fmtBytes, fmtTime } from "../api";
 import { ErrorBox } from "../components";
+import { Icon } from "../icons";
 
 // The agent's website: what's in its site/ folder, and its Netlify copy.
 export default function Site({
@@ -71,7 +72,7 @@ export default function Site({
         {pub ? (
           <>
             <a className="site-url" href={pub.url} target="_blank" rel="noreferrer">
-              {pub.url} ↗
+              {pub.url} <Icon name="external" size={14} />
             </a>
             <div className="muted small">
               Published {pub.published_at ? fmtTime(pub.published_at) : ""} · {pub.files} files · {fmtBytes(pub.bytes)} ·{" "}

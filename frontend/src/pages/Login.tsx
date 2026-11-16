@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
 import { ErrorBox, Field } from "../components";
+import { Icon } from "../icons";
 
 export default function Login({ onLogin }: { onLogin: (u: string) => void }) {
   const [username, setUsername] = useState("admin");
@@ -26,7 +27,7 @@ export default function Login({ onLogin }: { onLogin: (u: string) => void }) {
     <div className="center">
       <form className="card login" onSubmit={submit}>
         <h1>
-          <span className="logo">◆</span> Agent Manager
+          <Icon name="logo" className="icon logo" /> Agent Manager
         </h1>
         <p className="muted">Sign in to manage your PicoClaw agents.</p>
         <Field label="Username">

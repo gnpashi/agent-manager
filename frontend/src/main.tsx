@@ -5,7 +5,10 @@ import App from "./App";
 import { BASE } from "./api";
 import PortalApp from "./portal/PortalApp";
 import { registerServiceWorker } from "./pwa";
+import { applyDisplay, loadDisplay } from "./display";
 import "./styles.css";
+
+applyDisplay(loadDisplay());
 
 void registerServiceWorker();
 

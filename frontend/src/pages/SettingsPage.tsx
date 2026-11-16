@@ -221,7 +221,7 @@ function VoiceSettingsCard() {
     try {
       setCfg(await api.saveVoiceSettings(value));
       setKey("");
-      setInfo(value ? "Saved. Voice messages are on: a 🎤 button appears in every chat." : "Removed. Voice messages are off.");
+      setInfo(value ? "Saved. Voice messages are on: a microphone button appears in every chat." : "Removed. Voice messages are off.");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -234,7 +234,7 @@ function VoiceSettingsCard() {
       <section>
         <h3>Voice messages (Groq)</h3>
         <p className="muted small" style={{ margin: 0 }}>
-          With a key here, every chat (yours and your users') gets a 🎤 button: the recording is transcribed with Whisper
+          With a key here, every chat (yours and your users') gets a microphone button: the recording is transcribed with Whisper
           ({cfg?.model ?? "whisper-large-v3"}) and the agent receives the text. The recording stays on this server and can be
           played back in the chat. The key stays here, encrypted; agents never see it.
         </p>

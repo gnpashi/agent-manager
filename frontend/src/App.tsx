@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api";
-import { InstallButton } from "./components";
+import { DisplayButton, InstallButton } from "./components";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import NewAgent from "./pages/NewAgent";
@@ -10,6 +10,7 @@ import SettingsPage from "./pages/SettingsPage";
 import BackupsPage from "./pages/BackupsPage";
 import BatchPage from "./pages/BatchPage";
 import UsersPage from "./pages/UsersPage";
+import { Icon } from "./icons";
 
 export default function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
@@ -46,10 +47,11 @@ export default function App() {
     <>
       <header className="topbar">
         <Link to="/" className="brand">
-          <span className="logo">◆</span> Agent Manager
+          <Icon name="logo" className="icon logo" /> Agent Manager
         </Link>
         <div className="topbar-right">
           <InstallButton />
+          <DisplayButton />
           <Link to="/users" className="muted">
             Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
           </Link>

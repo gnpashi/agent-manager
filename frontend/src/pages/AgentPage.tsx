@@ -6,6 +6,7 @@ import Chat from "./Chat";
 import Files from "./Files";
 import Site from "./Site";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
+import { Icon } from "../icons";
 
 export default function AgentPage() {
   const { id = "" } = useParams();
@@ -103,7 +104,7 @@ export default function AgentPage() {
     <>
       <div className="page-head">
         <Link to="/" className="muted small">
-          ← Agents
+          <Icon name="back" size={14} /> Agents
         </Link>
         <div className="row between wrap">
           <div className="row gap">
@@ -180,7 +181,7 @@ export default function AgentPage() {
             <div className="row between">
               <span className="muted small">OpenRouter</span>
               <button className="link small" disabled={balanceBusy} title="Refresh now" onClick={refreshBalance}>
-                {balanceBusy ? "…" : "↻"}
+                {balanceBusy ? "…" : <Icon name="refresh" size={14} />}
               </button>
             </div>
             <div className={`stat-value ${balance?.remaining != null && balance.remaining < 1 ? "error-text" : ""}`}>

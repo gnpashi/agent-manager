@@ -1,7 +1,8 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, BASE } from "../api";
-import { ErrorBox, Field, InstallButton } from "../components";
+import { DisplayButton, ErrorBox, Field, InstallButton } from "../components";
 import Chat, { ChatAgent } from "../pages/Chat";
+import { Icon } from "../icons";
 
 type Me = {
   email: string;
@@ -59,10 +60,11 @@ export default function PortalApp() {
     <div className="portal">
       <header className="topbar">
         <span className="brand">
-          <span className="logo">◆</span> {me.agent?.name ?? document.title}
+          <Icon name="logo" className="icon logo" /> {me.agent?.name ?? document.title}
         </span>
         <div className="topbar-right">
           <InstallButton />
+          <DisplayButton />
           <span className="muted hide-phone">{me.email}</span>
           <button className="btn ghost sm" onClick={logout}>
             Log out
@@ -138,7 +140,7 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
     <div className="center">
       <form className="card login" onSubmit={submit} noValidate>
         <h1>
-          <span className="logo">◆</span> {document.title}
+          <Icon name="logo" className="icon logo" /> {document.title}
         </h1>
         <div className="seg">
           <button type="button" className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>

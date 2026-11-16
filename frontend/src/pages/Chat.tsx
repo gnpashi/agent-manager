@@ -3,6 +3,7 @@ import { marked } from "marked";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Agent, BASE, ChatAttachment, ChatMessage, ChatSearchHit, ChatSession, Uploaded, api, fmtBytes } from "../api";
 import { ErrorBox } from "../components";
+import { Icon } from "../icons";
 import { PushState, disablePush, enablePush, pushState } from "../pwa";
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
@@ -45,6 +46,32 @@ function msgTime(iso?: string): string {
   if (today.getTime() - d.getTime() < 6 * 86_400_000) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
   return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
 }
+
+// Messages written while offline wait here (per conversation) and are sent
+// when the connection is back, also after a reload.
+type Queued = { id: string; payload: Record<string, unknown>; message: ChatMessage };
+const outboxKey = (agentId: string, sid: string) => `am-chat-outbox-${agentId}-${sid}`;
+function loadOutbox(agentId: string, sid: string): Queued[] {
+  try {
+    return JSON.parse(localStorage.getItem(outboxKey(agentId, sid)) || "[]");
+  } catch {
+    return [];
+  }
+}
+function saveOutbox(agentId: string, sid: string, q: Queued[]) {
+  try {
+    if (q.length) localStorage.setItem(outboxKey(agentId, sid), JSON.stringify(q));
+    else localStorage.removeItem(outboxKey(agentId, sid));
+  } catch {
+    /* private mode: the queue lives only in memory */
+  }
+}
+
+// Any image in the chat opens full screen.
+const openImage = (src: string, name: string, href: string) =>
+  window.dispatchEvent(new CustomEvent("am:image", { detail: { src, name, href } }));
+
+const newMessageId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 const randomId = () => Math.random().toString(36).slice(2, 10);
 
@@ -136,6 +163,16 @@ export default function Chat({
   const wsRef = useRef<WebSocket | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const connectedRef = useRef(false);
+  const [atBottom, setAtBottom] = useState(true);
+  const [unseen, setUnseen] = useState(false);
+  const seenCount = useRef(0);
+  const [lightbox, setLightbox] = useState<{ src: string; name: string; href: string } | null>(null);
+  useEffect(() => {
+    const onImage = (e: Event) => setLightbox((e as CustomEvent).detail);
+    window.addEventListener("am:image", onImage);
+    return () => window.removeEventListener("am:image", onImage);
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const running = agent.status === "running" || agent.status === "error";
@@ -157,7 +194,12 @@ export default function Chat({
     stick.current = true;
     api
       .chatHistory(agent.id, sessionId)
-      .then((h) => !cancelled && setMessages(h))
+      .then((h) => {
+        if (cancelled) return;
+        // Messages still waiting to be sent (written offline) stay visible.
+        const queued = loadOutbox(agent.id, sessionId).filter((q) => !h.some((m) => m.message_id === q.id));
+        setMessages([...h, ...queued.map((q) => ({ ...q.message, pending: true, queued: true }))]);
+      })
       .catch((e) => !cancelled && setError(e.message));
     // Tell the server whether this page is being looked at: it notifies the
     // phone only when nobody is watching the conversation.
@@ -202,9 +244,18 @@ export default function Chat({
             setConnected(Boolean(p.connected));
             setReason(String(p.reason ?? ""));
             setTyping(Boolean(p.typing));
+            connectedRef.current = Boolean(p.connected);
             if (p.connected) {
               attempt = 0;
               setWorking(Boolean(p.working));
+              // Send what was written while offline, in order.
+              const queue = loadOutbox(agent.id, sessionId);
+              if (queue.length && ws.readyState === WebSocket.OPEN) {
+                for (const q of queue) ws.send(JSON.stringify({ type: "message.send", id: q.id, payload: q.payload }));
+                saveOutbox(agent.id, sessionId, []);
+                setMessages((list) => list.map((m) => (m.queued ? { ...m, queued: false } : m)));
+                setTimeout(loadSessions, 700);
+              }
             }
             break;
           case "turn":
@@ -274,6 +325,7 @@ export default function Chat({
       ws.onclose = () => {
         if (cancelled) return;
         setConnected(false);
+        connectedRef.current = false;
         attempt += 1;
         retry = setTimeout(connect, Math.min(1000 * 2 ** Math.min(attempt, 4), 15000));
       };
@@ -311,7 +363,18 @@ export default function Chat({
       return;
     }
     if (stick.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+    // Scrolled up and something new arrived: say so on the jump button.
+    if (!stick.current && messages.length > seenCount.current && messages[messages.length - 1]?.role !== "user") setUnseen(true);
+    seenCount.current = messages.length;
   }, [messages, typing, focusId]);
+
+  function jumpToBottom() {
+    const el = listRef.current;
+    if (!el) return;
+    stick.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setUnseen(false);
+  }
 
   function addFiles(files: FileList | File[]) {
     for (let file of Array.from(files)) {
@@ -336,11 +399,62 @@ export default function Chat({
 
   // While the agent works: only the dots. Its thinking and tool steps are folded
   // into a collapsed "Show steps" above the answer once the turn is done.
+  const lastUserId = useMemo(() => [...messages].reverse().find((m) => m.role === "user")?.message_id, [messages]);
   const { items, awaiting } = useMemo(() => groupTurns(messages, typing, working), [messages, typing, working]);
 
   const uploading = pending.some((p) => p.status === "uploading");
   const ready = pending.filter((p) => p.status === "done");
-  const canSend = connected && !uploading && (text.trim().length > 0 || ready.length > 0);
+  // Offline is fine: the message waits in the outbox.
+  const canSend = !uploading && (text.trim().length > 0 || ready.length > 0);
+
+  /** Send now if connected, else keep it for when the connection is back. */
+  function deliver(id: string, payload: Record<string, unknown>, message: ChatMessage) {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && connectedRef.current) {
+      ws.send(JSON.stringify({ type: "message.send", id, payload }));
+      setTimeout(loadSessions, 700);
+      return;
+    }
+    saveOutbox(agent.id, sessionId, [...loadOutbox(agent.id, sessionId), { id, payload, message: { ...message, pending: false } }]);
+    setMessages((list) => list.map((m) => (m.message_id === id ? { ...m, queued: true } : m)));
+  }
+
+  /** Send a previous message again (same text and files). */
+  function resend(m: ChatMessage) {
+    const id = newMessageId();
+    const voice = m.attachments.find(isAudio);
+    const files = m.attachments
+      .filter((a) => !isAudio(a) && a.path)
+      .map((a) => ({ path: a.path!, name: a.filename, size: a.size ?? 0, content_type: a.content_type ?? "" }));
+    const copy: ChatMessage = { ...m, message_id: id, pending: true, queued: false, created_at: new Date().toISOString() };
+    stick.current = true;
+    setMessages((list) => [...list, copy]);
+    deliver(id, { content: m.content, ...(voice ? { voice } : {}), ...(files.length ? { files } : {}) }, copy);
+  }
+
+  /** Put a previous message back in the composer to change and send it again. */
+  function editMessage(m: ChatMessage) {
+    setText(m.content);
+    const files = m.attachments.filter((a) => !isAudio(a) && a.path);
+    if (files.length)
+      setPending((p) => [
+        ...p,
+        ...files.map((a) => ({
+          key: `${a.path}-${Math.random()}`,
+          file: new File([], a.filename),
+          status: "done" as const,
+          result: { path: a.path!, name: a.filename, size: a.size ?? 0, content_type: a.content_type ?? "" },
+          preview: IMAGE_TYPES.includes(a.content_type ?? "") ? `${absUrl(a.url)}&inline=1` : undefined,
+        })),
+      ]);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      fitHeight(ta);
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    });
+  }
 
   // ---- voice messages: record, transcribe on the server, send the text
   const [voiceOn, setVoiceOn] = useState(false);
@@ -400,7 +514,7 @@ export default function Chat({
   }
 
   async function sendVoice(blob: Blob) {
-    const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    const id = newMessageId();
     const local = URL.createObjectURL(blob);
     stick.current = true;
     setFailedVoice(null);
@@ -419,9 +533,9 @@ export default function Chat({
     try {
       const { attachment, transcript } = await api.voiceMessage(agent.id, blob);
       setMessages((list) => list.map((m) => (m.message_id === id ? { ...m, content: transcript, attachments: [attachment] } : m)));
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) throw new Error("Not connected to the agent. Try again in a moment.");
-      wsRef.current.send(JSON.stringify({ type: "message.send", id, payload: { content: transcript, voice: attachment } }));
-      setTimeout(loadSessions, 700);
+      deliver(id, { content: transcript, voice: attachment }, {
+        message_id: id, role: "user", kind: "", content: transcript, attachments: [attachment], created_at: new Date().toISOString(),
+      });  // prettier-ignore
     } catch (e) {
       setMessages((list) => list.filter((m) => m.message_id !== id));
       setFailedVoice({ blob, error: (e as Error).message });
@@ -429,12 +543,10 @@ export default function Chat({
   }
 
   function send() {
-    if (!canSend || !wsRef.current) return;
-    const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    if (!canSend) return;
+    const id = newMessageId();
     const files = ready.map((p) => p.result!);
-    setMessages((list) => [
-      ...list,
-      {
+    const message: ChatMessage = {
         message_id: id,
         role: "user",
         kind: "",
@@ -447,10 +559,15 @@ export default function Chat({
           content_type: p.result!.content_type,
           size: p.result!.size,
           type: IMAGE_TYPES.includes(p.result!.content_type) ? "image" : "file",
+          path: p.result!.path,
         })),
-      },
-    ]);
-    wsRef.current.send(JSON.stringify({ type: "message.send", id, payload: { content: text, files } }));
+      };
+    setMessages((list) => [...list, message]);
+    // What's stored for later must not point at this page's temporary image previews.
+    deliver(id, { content: text, files }, {
+      ...message,
+      attachments: message.attachments.map((a) => (a.url.startsWith("blob:") ? { ...a, url: api.fileUrl(agent.id, a.path!) } : a)),
+    });
     setText("");
     setPending((p) => p.filter((x) => x.status !== "done"));
     stick.current = true;
@@ -460,8 +577,6 @@ export default function Chat({
       ta.style.height = "";
       ta.focus({ preventScroll: true });
     }
-    // A new conversation gets its title from the first message.
-    setTimeout(loadSessions, 700);
   }
 
   if (!agent.chat_enabled && !onEnable) {
@@ -539,11 +654,11 @@ export default function Chat({
     >
       <div className="chat-head" ref={headRef}>
         <button className="btn sm chat-title" onClick={() => setPanel((v) => !v)} aria-expanded={panel} title="Conversations: switch, search, rename, delete">
-          <span aria-hidden>☰</span>
+          <Icon name="menu" />
           <span className="chat-title-text">{sessionTitle(sessionOptions.find((s) => s.session_id === sessionId))}</span>
         </button>
         <button className="btn sm" onClick={() => setSessionId(newSessionId())} title="Start a new conversation (the agent starts without this conversation's context)">
-          + New<span className="hide-phone">&nbsp;chat</span>
+          + New<span className="hide-phone">chat</span>
         </button>
         <span className={`small conn ${connected ? "ok" : "muted"}`} title={reason || "Connected"}>
           {connected ? "●" : "○"}
@@ -574,22 +689,35 @@ export default function Chat({
         />
       )}
 
+      <div className="chat-body">
       <div
         className="chat-list"
         ref={listRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          stick.current = near;
+          if (near !== atBottom) setAtBottom(near);
+          if (near && unseen) setUnseen(false);
         }}
       >
         {messages.length === 0 && (
           <div className="chat-empty muted">
-            Say hello to <strong>{agent.name}</strong>. You can attach files with 📎, by dragging them here, or by pasting
+            Say hello to <strong>{agent.name}</strong>. You can attach files with <Icon name="attach" size={15} className="icon inline" />, by dragging them here, or by pasting
             an image.
           </div>
         )}
         {items.map((it) =>
-          it.type === "steps" ? <Steps key={it.key} steps={it.steps} /> : <Message key={it.m.message_id} m={it.m} />,
+          it.type === "steps" ? (
+            <Steps key={it.key} steps={it.steps} />
+          ) : (
+            <Message
+              key={it.m.message_id}
+              m={it.m}
+              // The last message you sent, once the agent is done: send again or change it.
+              actions={it.m.message_id === lastUserId && !typing && !awaiting && !it.m.pending ? { resend, edit: editMessage } : undefined}
+            />
+          ),
         )}
         {(typing || awaiting) && (
           <div className="msg agent">
@@ -601,6 +729,14 @@ export default function Chat({
           </div>
         )}
       </div>
+      {!atBottom && (
+        <button className={`jump ${unseen ? "unseen" : ""}`} onClick={jumpToBottom} aria-label={unseen ? "New messages: jump to the end" : "Jump to the end"}>
+          <Icon name="arrowDown" />
+          {unseen && <span className="jump-label">New</span>}
+        </button>
+      )}
+      </div>
+      {lightbox && <Lightbox {...lightbox} onClose={() => setLightbox(null)} />}
 
       {pending.length > 0 && (
         <div className="chips">
@@ -609,10 +745,10 @@ export default function Chat({
               {p.preview && <img src={p.preview} alt="" />}
               <span className="chip-name">{p.file.name}</span>
               <span className="muted small">
-                {p.status === "uploading" ? "uploading…" : p.status === "error" ? p.error : fmtBytes(p.file.size)}
+                {p.status === "uploading" ? "uploading…" : p.status === "error" ? p.error : fmtBytes(p.result?.size ?? p.file.size)}
               </span>
               <button className="chip-x" onClick={() => setPending((list) => list.filter((x) => x.key !== p.key))} aria-label="Remove">
-                ×
+                <Icon name="close" size={14} />
               </button>
             </span>
           ))}
@@ -621,8 +757,10 @@ export default function Chat({
 
       {failedVoice && (
         <div className="voice-failed">
-          <span>🎤 Voice message not sent: {failedVoice.error}</span>
-          <button className="btn sm" onClick={() => sendVoice(failedVoice.blob)} disabled={!connected}>
+          <span>
+            <Icon name="mic" size={15} className="icon inline" /> Voice message not sent: {failedVoice.error}
+          </span>
+          <button className="btn sm" onClick={() => sendVoice(failedVoice.blob)}>
             Try again
           </button>
           <button className="btn sm ghost" onClick={() => setFailedVoice(null)}>
@@ -633,13 +771,13 @@ export default function Chat({
       {recStart !== null ? (
         <div className="composer recording">
           <button className="btn" onClick={() => stopRecording(false)} title="Cancel" aria-label="Cancel recording">
-            ✕
+            <Icon name="close" />
           </button>
           <span className="rec-indicator" aria-live="polite">
             <span className="rec-dot" /> Recording… {fmtDuration(now - recStart)}
             <span className="muted small"> / {fmtDuration(MAX_RECORDING_MS)}</span>
           </span>
-          <button className="btn primary" onClick={() => stopRecording(true)} disabled={!connected}>
+          <button className="btn primary" onClick={() => stopRecording(true)}>
             Send
           </button>
         </div>
@@ -662,14 +800,14 @@ export default function Chat({
           title="Attach files"
           aria-label="Attach files"
         >
-          📎
+          <Icon name="attach" />
         </button>
         <textarea
           ref={textareaRef}
           value={text}
           dir="auto"
           rows={1}
-          placeholder={connected ? `Message ${agent.name}…` : "Connecting to the agent…"}
+          placeholder={connected ? `Message ${agent.name}…` : "Offline: messages are sent when you're back online"}
           onChange={(e) => {
             setText(e.target.value);
             fitHeight(e.currentTarget);
@@ -694,8 +832,8 @@ export default function Chat({
           }}
         />
         {voiceOn && !text.trim() && ready.length === 0 && !uploading ? (
-          <button className="btn primary mic" onClick={startRecording} disabled={!connected} title="Record a voice message" aria-label="Record a voice message">
-            🎤
+          <button className="btn primary mic" onClick={startRecording} title="Record a voice message" aria-label="Record a voice message">
+            <Icon name="mic" />
           </button>
         ) : (
           <button
@@ -729,7 +867,8 @@ function groupTurns(messages: ChatMessage[], typing: boolean, serverWorking = fa
   const answered = after.some((m) => m.role !== "user" && !isStep(m) && !isPlaceholder(m));
   const u = lastUser === -1 ? null : messages[lastUser];
   const recent = u ? u.pending || !u.created_at || Date.now() - new Date(u.created_at).getTime() < AWAIT_LIMIT_MS : false;
-  const awaiting = Boolean(u) && !answered && (recent || serverWorking);
+  // A message still waiting for the connection hasn't reached the agent: no dots.
+  const awaiting = Boolean(u) && !u?.queued && !answered && (recent || serverWorking);
   const working = typing || awaiting;
 
   const items: Item[] = [];
@@ -763,9 +902,17 @@ function Steps({ steps }: { steps: ChatMessage[] }) {
         {steps.map((s) => (
           <div key={s.message_id} className={`step step-${s.kind}`}>
             <div className="step-label">{s.kind === "thought" ? "Thinking" : "Tools"}</div>
-            <div className="small pre-wrap" dir="auto">
-              {s.content || "—"}
-            </div>
+            {s.kind === "tool_calls" ? (
+              (s.content || "—").split("\n").map((line, i) => (
+                <div key={i} className="small tool-line" dir="auto">
+                  <Icon name="tool" size={13} /> <span>{line.replace(/^🔧\s*/, "")}</span>
+                </div>
+              ))
+            ) : (
+              <div className="small pre-wrap" dir="auto">
+                {s.content || "—"}
+              </div>
+            )}
           </div>
         ))}
       </details>
@@ -773,7 +920,9 @@ function Steps({ steps }: { steps: ChatMessage[] }) {
   );
 }
 
-function Message({ m }: { m: ChatMessage }) {
+type MessageActions = { resend: (m: ChatMessage) => void; edit: (m: ChatMessage) => void };
+
+function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
   const html = useMemo(() => (m.role === "agent" && m.content ? renderMarkdown(m.content) : ""), [m.role, m.content]);
   if (m.role === "system") return <div className="msg-system">{m.content}</div>;
   if (m.kind === "thought" || m.kind === "tool_calls") {
@@ -820,12 +969,28 @@ function Message({ m }: { m: ChatMessage }) {
         )}
       </div>
       <div className="msg-foot">
-        {m.pending && voice.length > 0 && !m.content ? (
+        {m.queued ? (
+          <span className="queued">
+            <Icon name="clock" size={13} /> Waiting for connection…
+          </span>
+        ) : m.pending && voice.length > 0 && !m.content ? (
           <span>Transcribing…</span>
         ) : (
           <span title={m.created_at ? new Date(m.created_at).toLocaleString() : undefined}>{msgTime(m.created_at)}</span>
         )}
         {m.content.trim() && !placeholder && !m.pending && <CopyButton text={m.content} className="msg-copy" label="Copy message" />}
+        {actions && (
+          <>
+            <button type="button" className="msg-copy" onClick={() => actions.resend(m)} title="Send this message again">
+              <Icon name="retry" size={13} /> Retry
+            </button>
+            {voice.length === 0 && (
+              <button type="button" className="msg-copy" onClick={() => actions.edit(m)} title="Change this message and send it again">
+                <Icon name="edit" size={13} /> Edit
+              </button>
+            )}
+          </>
+        )}
       </div>
     </div>
   );
@@ -844,7 +1009,17 @@ function CopyButton({ text, className, label }: { text: string; className: strin
         setTimeout(() => setDone(null), 1500);
       }}
     >
-      {done === null ? "⧉ Copy" : done ? "✓ Copied" : "Couldn't copy"}
+      {done === null ? (
+        <>
+          <Icon name="copy" size={13} /> Copy
+        </>
+      ) : done ? (
+        <>
+          <Icon name="check" size={13} /> Copied
+        </>
+      ) : (
+        "Couldn't copy"
+      )}
     </button>
   );
 }
@@ -873,7 +1048,12 @@ function Markdown({ html }: { html: string }) {
       ref={ref}
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={async (e) => {
-        const btn = (e.target as HTMLElement).closest(".copy-code");
+        const target = e.target as HTMLElement;
+        if (target instanceof HTMLImageElement) {
+          e.preventDefault();
+          return openImage(target.src, target.alt || "image", target.src);
+        }
+        const btn = target.closest(".copy-code");
         if (!btn) return;
         const code = btn.parentElement?.querySelector("pre")?.innerText ?? "";
         btn.textContent = (await copyText(code)) ? "Copied" : "Couldn't copy";
@@ -988,7 +1168,7 @@ function SessionsPanel({
       <div className="sessions-search">
         <input type="search" placeholder="Search all conversations…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={matchMedia("(pointer: fine)").matches} />
         <button className="btn sm ghost" onClick={onClose} aria-label="Close">
-          ✕
+          <Icon name="close" />
         </button>
       </div>
       <ErrorBox error={error} />
@@ -1044,10 +1224,10 @@ function SessionsPanel({
                         setName(s.renamed ? s.title : "");
                       }}
                     >
-                      ✎
+                      <Icon name="edit" size={16} />
                     </button>
                     <button className="btn sm ghost" title="Delete" aria-label="Delete" disabled={busy} onClick={() => remove(s)}>
-                      🗑
+                      <Icon name="trash" size={16} />
                     </button>
                   </span>
                 )}
@@ -1109,7 +1289,7 @@ function NotifyButton() {
           }
         }}
       >
-        {state === "on" ? "🔔" : "🔕"}
+        <Icon name={state === "on" ? "bell" : "bellOff"} />
       </button>
       {msg && (
         <div className="popover right" role="status" onClick={() => setMsg(null)}>
@@ -1123,7 +1303,7 @@ function NotifyButton() {
 const isAudio = (a: ChatAttachment) => a.type === "audio" || (a.content_type ?? "").startsWith("audio/");
 
 function Attachment({ a }: { a: ChatAttachment }) {
-  if (a.error || !a.url) return <span className="file-chip muted">⚠ {a.filename}: {a.error ?? "unavailable"}</span>;
+  if (a.error || !a.url) return <span className="file-chip muted"><Icon name="alert" size={14} /> {a.filename}: {a.error ?? "unavailable"}</span>;
   const url = absUrl(a.url);
   if (isAudio(a)) {
     const src = url.startsWith("blob:") ? url : `${url}${url.includes("?") ? "&" : "?"}inline=1`;
@@ -1152,15 +1332,64 @@ function Attachment({ a }: { a: ChatAttachment }) {
   if (isImage) {
     const src = url.startsWith("blob:") ? url : `${url}${url.includes("?") ? "&" : "?"}inline=1`;
     return (
-      <a href={url} target="_blank" rel="noreferrer" className="img-attachment">
+      <a
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        className="img-attachment"
+        onClick={(e) => {
+          e.preventDefault();
+          openImage(src, a.filename, url);
+        }}
+      >
         <img src={src} alt={a.filename} loading="lazy" />
       </a>
     );
   }
   return (
     <a className="file-chip" href={url} download={a.filename}>
-      📄 {a.filename}
+      <Icon name="file" size={15} /> {a.filename}
       {a.size ? <span className="muted small"> · {fmtBytes(a.size)}</span> : null}
     </a>
+  );
+}
+
+// Full-screen image: tap the picture to zoom in and out, pinch also works.
+function Lightbox({ src, name, href, onClose }: { src: string; name: string; href: string; onClose: () => void }) {
+  const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose]);
+  return (
+    <div className="lightbox" role="dialog" aria-label={name} onClick={onClose}>
+      <div className="lightbox-bar" onClick={(e) => e.stopPropagation()}>
+        <span className="lightbox-name">{name}</span>
+        {!href.startsWith("blob:") && (
+          <a className="btn sm" href={href} download={name}>
+            <Icon name="install" size={16} /> Download
+          </a>
+        )}
+        <button className="btn sm" onClick={onClose} aria-label="Close">
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+      <div className={`lightbox-stage ${zoom ? "zoomed" : ""}`}>
+        <img
+          src={src}
+          alt={name}
+          onClick={(e) => {
+            e.stopPropagation();
+            setZoom((z) => !z);
+          }}
+        />
+      </div>
+    </div>
   );
 }

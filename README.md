@@ -91,6 +91,11 @@ The bot answers only the users in "Allowed Telegram users".
   - **Conversations (☰):** switch, rename or delete conversations, and search all of them. A search result opens the conversation at that message. Deleting removes the transcript and the files the agent sent in it. The agent's own memory of the conversation, inside its workspace, stays.
   - **Copy:** every message and every code block has a Copy button.
   - **Time:** every message shows when it was sent.
+  - **Jump to the end:** when you scroll up, an arrow button takes you back down, and it says "New" if an answer arrived meanwhile.
+  - **Retry / Edit:** under your last message, once the agent is done. Retry sends it again; Edit puts it back in the box (files included) to change and send. The agent keeps the earlier message in its memory.
+  - **Offline:** messages written without a connection wait ("Waiting for connection…"), also across a reload, and are sent in order when the connection is back.
+  - **Images:** tap an image to see it full screen; tap again to zoom, or download it.
+- **Display (Aa in the top bar):** light, dark or automatic theme, and chat text size, remembered per device. Icons are drawn in the text color, so they look the same on every device.
   - **Voice messages (🎤):** record in the chat; the recording is transcribed with Whisper on Groq (`whisper-large-v3`, `TRANSCRIBE_MODEL`). The agent receives the text, and the chat shows a player and the transcript. Turn it on by adding a Groq API key in **Settings**. The key stays encrypted on the server. Recordings are kept with the chat files, are deleted with the conversation, and can be up to 5 minutes long. Portal users can send up to 60 voice messages per hour, because transcription uses your key.
 - **Install as an app:** the admin site and the portal can be installed on a phone's home screen (📲 in the top bar). On Android the browser installs it directly. On iPhone, use Safari's Share → **Add to Home Screen**.
 - **Notifications (🔔 in the chat):** a push notification arrives when an agent finishes answering and the conversation isn't open on any screen, for example when the phone is locked. The setting is per device. Each portal user gets notified only about their own conversations, and the admin about the admin's.

@@ -102,6 +102,7 @@ export type ChatMessage = {
   attachments: ChatAttachment[];
   created_at?: string;
   pending?: boolean;
+  queued?: boolean; // written offline, waiting to be sent
 };
 export type ChatSession = { session_id: string; title: string; updated_at: string; messages: number; renamed?: boolean };
 export type ChatSearchHit = { session_id: string; title: string; message_id: string; role: string; snippet: string; created_at: string };

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Meta, api } from "../api";
 import { ErrorBox, Field } from "../components";
+import { Icon } from "../icons";
 import {
   Errors,
   checkAllowFrom,
@@ -107,7 +108,7 @@ export default function NewAgent() {
     <>
       <div className="page-head">
         <Link to="/" className="muted small">
-          ← Agents
+          <Icon name="back" size={14} /> Agents
         </Link>
         <h1>New agent</h1>
       </div>
@@ -185,7 +186,7 @@ export default function NewAgent() {
 
         <section>
           <button type="button" className="link" onClick={() => setShowAdvanced((v) => !v)}>
-            {showAdvanced ? "▾" : "▸"} Advanced
+            <Icon name={showAdvanced ? "chevronDown" : "chevronRight"} size={14} /> Advanced
           </button>
           {showAdvanced && (
             <div className="advanced">

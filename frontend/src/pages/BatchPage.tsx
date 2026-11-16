@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Agent, BatchResult, Meta, api } from "../api";
 import { ErrorBox, Field } from "../components";
+import { Icon } from "../icons";
 
 const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
@@ -112,7 +113,7 @@ export default function BatchPage() {
     <>
       <div className="page-head">
         <Link to="/" className="muted small">
-          ← Agents
+          <Icon name="back" size={14} /> Agents
         </Link>
         <h1>Create agents in bulk</h1>
         <p className="muted">
