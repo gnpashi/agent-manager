@@ -90,6 +90,8 @@ The bot answers only the users in "Allowed Telegram users".
   - **While the agent works:** only the typing dots show. Once the answer is in, its thinking and tool calls are folded into **Show steps** above it.
   - **Conversations (☰):** switch, rename or delete conversations, and search all of them. A search result opens the conversation at that message. Deleting removes the transcript and the files the agent sent in it. The agent's own memory of the conversation, inside its workspace, stays.
   - **Copy:** every message and every code block has a Copy button.
+  - **Time:** every message shows when it was sent.
+  - **Voice messages (🎤):** record in the chat; the recording is transcribed with Whisper on Groq (`whisper-large-v3`, `TRANSCRIBE_MODEL`). The agent receives the text, and the chat shows a player and the transcript. Turn it on by adding a Groq API key in **Settings**. The key stays encrypted on the server. Recordings are kept with the chat files, are deleted with the conversation, and can be up to 5 minutes long. Portal users can send up to 60 voice messages per hour, because transcription uses your key.
 - **Install as an app:** the admin site and the portal can be installed on a phone's home screen (📲 in the top bar). On Android the browser installs it directly. On iPhone, use Safari's Share → **Add to Home Screen**.
 - **Notifications (🔔 in the chat):** a push notification arrives when an agent finishes answering and the conversation isn't open on any screen, for example when the phone is locked. The setting is per device. Each portal user gets notified only about their own conversations, and the admin about the admin's.
   - **iPhone:** notifications work only from the installed app (iOS 16.4 or later).

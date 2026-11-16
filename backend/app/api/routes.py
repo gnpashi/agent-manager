@@ -474,6 +474,57 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# ---------- voice messages ----------
+class VoiceKeyIn(BaseModel):
+    api_key: str = ""  # "" removes it
+
+
+@router.get("/settings/voice", dependencies=[Depends(require_admin)])
+def get_voice(db: Session = Depends(get_db)):
+    from ..services import voice
+
+    key = voice.get_key(db)
+    return {"key_masked": crypto.mask(key) if key else "", "model": get_settings().transcribe_model}
+
+
+@router.put("/settings/voice", dependencies=[Depends(require_admin)])
+def put_voice(body: VoiceKeyIn, db: Session = Depends(get_db)):
+    from ..services import voice
+
+    key = body.api_key.strip()
+    try:
+        if key:
+            voice.check_key(key)
+        voice.save_key(db, key)
+    except voice.VoiceError as e:
+        raise HTTPException(e.status_code, str(e)) from None
+    return get_voice(db)
+
+
+def add_voice_routes(r: APIRouter, user_dep, agent_dep) -> None:
+    """Shared by the admin app and the portal; the deps authorize the viewer and the agent."""
+    from ..services import voice
+
+    @r.get("/voice/status", dependencies=[Depends(user_dep)])
+    def voice_status(db: Session = Depends(get_db)):
+        return {"enabled": bool(voice.get_key(db))}
+
+    @r.post("/agents/{agent_id}/chat/voice", dependencies=[Depends(agent_dep)])
+    async def voice_message(agent_id: str, request: Request, db: Session = Depends(get_db)):
+        data = await _read_body(request, get_settings().voice_max_mb)
+        try:
+            return await asyncio.to_thread(voice.voice_message, db, agent_id, data, request.headers.get("content-type", ""))
+        except voice.VoiceError as e:
+            raise HTTPException(e.status_code, str(e)) from None
+
+
+def _admin_agent(agent_id: str, _: str = Depends(require_admin), db: Session = Depends(get_db)) -> None:
+    _call(AgentService(db, docker_service()).get, agent_id)
+
+
+add_voice_routes(router, require_admin, _admin_agent)
+
+
 # ---------- website publishing (Netlify) ----------
 class NetlifyIn(BaseModel):
     token: str | None = None  # None = keep, "" = remove
@@ -737,6 +788,8 @@ def list_files(agent_id: str, svc: AgentService = Depends(service)):
 
 
 INLINE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+# Voice recordings play in the chat (audio can't run script).
+AUDIO_EXT = {"webm": "audio/webm", "ogg": "audio/ogg", "m4a": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav"}
 
 
 def _file_headers(name: str, inline: bool) -> tuple[str, dict]:
@@ -745,8 +798,9 @@ def _file_headers(name: str, inline: bool) -> tuple[str, dict]:
     import mimetypes
     from urllib.parse import quote
 
-    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-    show = inline and ctype in INLINE_TYPES
+    ext = name.rsplit(".", 1)[-1].lower()
+    ctype = AUDIO_EXT.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    show = inline and (ctype in INLINE_TYPES or ctype in AUDIO_EXT.values())
     return (ctype if show else "application/octet-stream"), {
         "Content-Disposition": f"{'inline' if show else 'attachment'}; filename*=UTF-8''{quote(name)}",
         "X-Content-Type-Options": "nosniff",

@@ -401,8 +401,15 @@ class ChatHub:
             if isinstance(f, dict) and UPLOAD_PATH_RE.match(str(f.get("path") or ""))
         ][:20]
         mid = str(msg.get("id") or uuid.uuid4())
+        # A voice message: the recording stays with the manager's chat files
+        # (shown as a player); the agent gets the transcription.
+        voice = self._voice_attachment(s, payload.get("voice"))
+        if voice is None and not content.strip() and not files:
+            return
         s.turn_open, s.turn_started, s.answer = True, time.monotonic(), ""
         out_payload: dict = {"content": content}
+        if voice is not None:
+            out_payload["content"] = "[Voice message from the user, transcribed automatically; it may contain transcription mistakes:]\n" + content
         if files:
             out_payload["content"] = (content + "\n\n" if content.strip() else "") + self._files_note(files)
             media = await asyncio.to_thread(self._inline_images, s, files)
@@ -413,20 +420,36 @@ class ChatHub:
             s.agent_id,
             s.session_id,
             "message.create",
-            {"message_id": mid, "content": content, "files": [self._public_file(s, f) for f in files]},
+            {"message_id": mid, "content": content, "files": ([voice] if voice else []) + [self._public_file(s, f) for f in files]},
             "user",
         )
         # Echo to the other tabs on this session.
         await self._broadcast(
             s,
             {"type": "user.message", "payload": {"message_id": mid, "content": content,
-                                                 "attachments": [self._public_file(s, f) for f in files]}},  # fmt: skip
+                                                 "attachments": ([voice] if voice else []) + [self._public_file(s, f) for f in files]}},  # fmt: skip
         )
         await self._ensure_upstream(s)
         try:
             await s.upstream.send(json.dumps({"type": "message.send", "id": mid, "session_id": s.session_id, "payload": out_payload}))
         except Exception as e:  # noqa: BLE001
             await self._broadcast(s, {"type": "error", "payload": {"message": f"Could not reach the agent: {e.__class__.__name__}"}})
+
+    @staticmethod
+    def _voice_attachment(s: _Session, v) -> dict | None:
+        """Only a recording the voice endpoint stored for this agent."""
+        if not isinstance(v, dict):
+            return None
+        url = str(v.get("url") or "")
+        m = STORED_FILE_RE.search(url)
+        if not m or url != f"api/agents/{s.agent_id}/chat/files/{m.group(1)}":
+            return None
+        path = os.path.join(get_settings().chat_files_dir, s.agent_id, m.group(1))
+        if not os.path.isfile(path):
+            return None
+        ctype = str(v.get("content_type") or "")
+        return {"type": "audio", "url": url, "filename": m.group(1)[13:], "content_type": ctype if ctype.startswith("audio/") else "",
+                "size": os.path.getsize(path)}  # fmt: skip
 
     @staticmethod
     def _files_note(files: list[dict]) -> str:

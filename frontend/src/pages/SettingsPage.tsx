@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertSettings, NetlifySettings, api } from "../api";
+import { AlertSettings, NetlifySettings, VoiceSettings, api } from "../api";
 import { ErrorBox, Field } from "../components";
 
 export default function SettingsPage() {
@@ -118,6 +118,7 @@ export default function SettingsPage() {
         </div>
       </div>
       <NetlifySettingsCard />
+      <VoiceSettingsCard />
     </>
   );
 }
@@ -195,6 +196,67 @@ function NetlifySettingsCard() {
       {info && <div className="info">{info}</div>}
       <div className="row end">
         <button className="btn primary" onClick={save} disabled={busy || !validPrefix}>
+          {busy ? "Checking…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function VoiceSettingsCard() {
+  const [cfg, setCfg] = useState<VoiceSettings | null>(null);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.voiceSettings().then(setCfg).catch((e) => setError(e.message));
+  }, []);
+
+  async function save(value: string) {
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      setCfg(await api.saveVoiceSettings(value));
+      setKey("");
+      setInfo(value ? "Saved. Voice messages are on: a 🎤 button appears in every chat." : "Removed. Voice messages are off.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card form" style={{ marginTop: 20 }}>
+      <section>
+        <h3>Voice messages (Groq)</h3>
+        <p className="muted small" style={{ margin: 0 }}>
+          With a key here, every chat (yours and your users') gets a 🎤 button: the recording is transcribed with Whisper
+          ({cfg?.model ?? "whisper-large-v3"}) and the agent receives the text. The recording stays on this server and can be
+          played back in the chat. The key stays here, encrypted; agents never see it.
+        </p>
+        <ol className="steps small">
+          <li>
+            Create a key at <span className="mono">console.groq.com/keys</span> (there is a free tier).
+          </li>
+          <li>Paste it below and press Save. It's checked with Groq first.</li>
+        </ol>
+        <Field label="Groq API key" hint={cfg?.key_masked ? `Current: ${cfg.key_masked}. Voice messages are on.` : "Not set: voice messages are off."}>
+          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" className="mono" placeholder="gsk_…" />
+        </Field>
+      </section>
+      <ErrorBox error={error} />
+      {info && <div className="info">{info}</div>}
+      <div className="row end gap">
+        {cfg?.key_masked && (
+          <button className="btn danger-ghost" onClick={() => save("")} disabled={busy}>
+            Remove key
+          </button>
+        )}
+        <button className="btn primary" onClick={() => save(key.trim())} disabled={busy || !key.trim()}>
           {busy ? "Checking…" : "Save"}
         </button>
       </div>

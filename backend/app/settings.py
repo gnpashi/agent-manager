@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     portal_base_path: str = ""
     portal_title: str = "Chat"
 
+    # Voice messages in chat: transcribed with Groq's Whisper (key set in Settings).
+    groq_api_base: str = "https://api.groq.com/openai/v1"
+    transcribe_model: str = "whisper-large-v3"
+    voice_max_mb: int = 20
+
     # Web Push (notifications when an agent answers). The keys are generated
     # once and kept in the database. Push services want a contact address.
     push_contact: str = "mailto:admin@example.com"

@@ -325,6 +325,18 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no reply after reconnect")
+            # A voice message: the agent gets the transcription, the transcript keeps the recording.
+            stored = "abcdef123456-voice-1.webm"
+            with open(os.path.join(chat_mod.chat_files_dir(agent.id), stored), "wb") as f:
+                f.write(b"audio")
+            voice_att = {"url": f"api/agents/{agent.id}/chat/files/{stored}", "content_type": "audio/webm"}
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u5", "payload": {"content": "hello by voice", "voice": voice_att}}))
+            for _ in range(50):
+                if any(m["type"] == "message.update" and "Voice message" in m["payload"].get("content", "") for m in b.got):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("no reply to the voice message")
             # The phone is locked while it thinks: notified once the answer is in.
             await hub.from_browser(s, json.dumps({"type": "visibility", "payload": {"visible": False}}), b)
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u4", "payload": {"content": "think hard"}}))
@@ -371,6 +383,9 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
         assert kinds["The user wants me to look at the site first."] == "thought"
         assert kinds["Done thinking: **all good**."] == ""
         assert "Thinking... 💭" not in kinds
+        voice_row = next(h for h in chat_mod.history(agent.id, "s1") if h["message_id"] == "u5")
+        assert voice_row["content"] == "hello by voice"  # stored without the note to the agent
+        assert voice_row["attachments"][0]["type"] == "audio" and voice_row["attachments"][0]["filename"] == "voice-1.webm"
 
 
         files = {f["path"] for f in svc.list_files(agent.id)}

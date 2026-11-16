@@ -124,6 +124,7 @@ export type SiteStatus = {
   } | null;
   skipped?: string[];
 };
+export type VoiceSettings = { key_masked: string; model: string };
 export type NetlifySettings = { token_masked: string; prefix: string; account?: { name: string } | null };
 
 export class ApiError extends Error {
@@ -176,6 +177,20 @@ export const api = {
     request<void>("PATCH", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`, { title }),
   deleteChat: (id: string, session: string) => request<void>("DELETE", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`),
   searchChat: (id: string, q: string) => request<ChatSearchHit[]>("GET", `/agents/${id}/chat/search?q=${encodeURIComponent(q)}`),
+  voiceStatus: () => request<{ enabled: boolean }>("GET", "/voice/status"),
+  voiceMessage: async (id: string, audio: Blob) => {
+    const res = await fetch(`${BASE}/api/agents/${id}/chat/voice`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "agent-manager", "Content-Type": audio.type || "audio/webm" },
+      body: audio,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, String(data?.detail ?? res.statusText));
+    return data as { attachment: ChatAttachment; transcript: string };
+  },
+  voiceSettings: () => request<VoiceSettings>("GET", "/settings/voice"),
+  saveVoiceSettings: (api_key: string) => request<VoiceSettings>("PUT", "/settings/voice", { api_key }),
   pushKey: () => request<{ public_key: string }>("GET", "/push/key"),
   pushSubscribe: (sub: PushSubscriptionJSON) => request<void>("POST", "/push/subscribe", sub),
   pushUnsubscribe: (endpoint: string) => request<void>("POST", "/push/unsubscribe", { endpoint }),

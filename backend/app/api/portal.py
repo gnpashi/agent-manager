@@ -29,6 +29,7 @@ from .routes import (
     SessionRenameIn,
     _read_body,
     add_push_routes,
+    add_voice_routes,
     chat_file_response,
     delete_chat_session,
     docker_service,
@@ -243,6 +244,15 @@ def _push_owner(user: User = Depends(current_user)) -> str:
 
 
 add_push_routes(router, _push_owner)
+
+
+def _voice_agent(agent_id: str, user: User = Depends(owned_agent)) -> None:
+    # Transcription is paid for with the admin's key: a generous cap per user.
+    if _limited(f"voice:{user.id}", 60, 3600):
+        raise HTTPException(429, "Too many voice messages for now. Try again later.")
+
+
+add_voice_routes(router, current_user, _voice_agent)
 
 
 @router.post("/agents/{agent_id}/files/upload")

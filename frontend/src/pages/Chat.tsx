@@ -28,6 +28,24 @@ function fitHeight(el: HTMLTextAreaElement) {
   if (el.scrollHeight > el.clientHeight) el.style.height = `${Math.min(el.scrollHeight + borders, 160)}px`;
 }
 
+const MAX_RECORDING_MS = 5 * 60 * 1000;
+const fmtDuration = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+// Time under each message: "14:05" today, "Mon 14:05" this week, else "12 Nov, 14:05".
+function msgTime(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return time;
+  if (today.getTime() - d.getTime() < 6 * 86_400_000) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+}
+
 const randomId = () => Math.random().toString(36).slice(2, 10);
 
 async function copyText(text: string): Promise<boolean> {
@@ -153,7 +171,8 @@ export default function Chat({
       setMessages((list) => {
         const fields = Object.fromEntries(Object.entries(m).filter(([, v]) => v !== undefined)) as Partial<ChatMessage>;
         const i = list.findIndex((x) => x.message_id === m.message_id);
-        if (i === -1) return [...list, { role: "agent", kind: "", content: "", attachments: [], ...fields } as ChatMessage];
+        if (i === -1)
+          return [...list, { role: "agent", kind: "", content: "", attachments: [], created_at: new Date().toISOString(), ...fields } as ChatMessage];
         const copy = list.slice();
         copy[i] = { ...copy[i], ...fields, pending: false };
         return copy;
@@ -201,6 +220,7 @@ export default function Chat({
                 kind: "",
                 content: "",
                 attachments: [],
+                created_at: new Date().toISOString(),
                 ...(prev ?? {}),
                 message_id: id,
                 pending: false,
@@ -313,6 +333,92 @@ export default function Chat({
   const ready = pending.filter((p) => p.status === "done");
   const canSend = connected && !uploading && (text.trim().length > 0 || ready.length > 0);
 
+  // ---- voice messages: record, transcribe on the server, send the text
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [recStart, setRecStart] = useState<number | null>(null);
+  const [now, setNow] = useState(0);
+  const [failedVoice, setFailedVoice] = useState<{ blob: Blob; error: string } | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const discard = useRef(false);
+  useEffect(() => {
+    api
+      .voiceStatus()
+      .then((r) => setVoiceOn(r.enabled && typeof MediaRecorder !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia)))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (recStart === null) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() - recStart > MAX_RECORDING_MS) stopRecording(true);
+    }, 250);
+    return () => clearInterval(t);
+  }, [recStart]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function startRecording() {
+    setError(null);
+    setFailedVoice(null);
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError("Microphone access was denied. Allow it in the browser's site settings to send voice messages.");
+      return;
+    }
+    const mime = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"].find((m) => MediaRecorder.isTypeSupported(m));
+    const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks: Blob[] = [];
+    const started = Date.now();
+    r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    r.onstop = () => {
+      stream.getTracks().forEach((tr) => tr.stop());
+      setRecStart(null);
+      recorder.current = null;
+      if (discard.current) return;
+      if (Date.now() - started < 700) return setError("Hold on a little longer: that recording was too short.");
+      void sendVoice(new Blob(chunks, { type: (r.mimeType || mime || "audio/webm").split(";")[0] }));
+    };
+    recorder.current = r;
+    discard.current = false;
+    r.start(250);
+    setRecStart(started);
+    setNow(started);
+  }
+
+  function stopRecording(keep: boolean) {
+    discard.current = !keep;
+    if (recorder.current?.state === "recording") recorder.current.stop();
+  }
+
+  async function sendVoice(blob: Blob) {
+    const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    const local = URL.createObjectURL(blob);
+    stick.current = true;
+    setFailedVoice(null);
+    setMessages((list) => [
+      ...list,
+      {
+        message_id: id,
+        role: "user",
+        kind: "",
+        content: "",
+        pending: true,
+        created_at: new Date().toISOString(),
+        attachments: [{ type: "audio", url: local, filename: "voice", content_type: blob.type }],
+      },
+    ]);
+    try {
+      const { attachment, transcript } = await api.voiceMessage(agent.id, blob);
+      setMessages((list) => list.map((m) => (m.message_id === id ? { ...m, content: transcript, attachments: [attachment] } : m)));
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) throw new Error("Not connected to the agent. Try again in a moment.");
+      wsRef.current.send(JSON.stringify({ type: "message.send", id, payload: { content: transcript, voice: attachment } }));
+      setTimeout(loadSessions, 700);
+    } catch (e) {
+      setMessages((list) => list.filter((m) => m.message_id !== id));
+      setFailedVoice({ blob, error: (e as Error).message });
+    }
+  }
+
   function send() {
     if (!canSend || !wsRef.current) return;
     const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -325,6 +431,7 @@ export default function Chat({
         kind: "",
         content: text,
         pending: true,
+        created_at: new Date().toISOString(),
         attachments: ready.map((p) => ({
           filename: p.result!.name,
           url: p.preview ?? api.fileUrl(agent.id, p.result!.path),
@@ -503,6 +610,31 @@ export default function Chat({
         </div>
       )}
 
+      {failedVoice && (
+        <div className="voice-failed">
+          <span>🎤 Voice message not sent: {failedVoice.error}</span>
+          <button className="btn sm" onClick={() => sendVoice(failedVoice.blob)} disabled={!connected}>
+            Try again
+          </button>
+          <button className="btn sm ghost" onClick={() => setFailedVoice(null)}>
+            Discard
+          </button>
+        </div>
+      )}
+      {recStart !== null ? (
+        <div className="composer recording">
+          <button className="btn" onClick={() => stopRecording(false)} title="Cancel" aria-label="Cancel recording">
+            ✕
+          </button>
+          <span className="rec-indicator" aria-live="polite">
+            <span className="rec-dot" /> Recording… {fmtDuration(now - recStart)}
+            <span className="muted small"> / {fmtDuration(MAX_RECORDING_MS)}</span>
+          </span>
+          <button className="btn primary" onClick={() => stopRecording(true)} disabled={!connected}>
+            Send
+          </button>
+        </div>
+      ) : (
       <div className="composer">
         <input
           ref={fileInput}
@@ -526,6 +658,7 @@ export default function Chat({
         <textarea
           ref={textareaRef}
           value={text}
+          dir="auto"
           rows={1}
           placeholder={connected ? `Message ${agent.name}…` : "Connecting to the agent…"}
           onChange={(e) => {
@@ -551,18 +684,25 @@ export default function Chat({
             }
           }}
         />
-        <button
-          className="btn primary"
-          onClick={send}
-          // Tapping Send must not take focus from the text box (on phones that
-          // closes the keyboard and makes the whole layout jump).
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          disabled={!canSend}
-        >
-          {uploading ? "…" : "Send"}
-        </button>
+        {voiceOn && !text.trim() && ready.length === 0 && !uploading ? (
+          <button className="btn primary mic" onClick={startRecording} disabled={!connected} title="Record a voice message" aria-label="Record a voice message">
+            🎤
+          </button>
+        ) : (
+          <button
+            className="btn primary"
+            onClick={send}
+            // Tapping Send must not take focus from the text box (on phones that
+            // closes the keyboard and makes the whole layout jump).
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            disabled={!canSend}
+          >
+            {uploading ? "…" : "Send"}
+          </button>
+        )}
       </div>
+      )}
       <ErrorBox error={error} />
     </div>
   );
@@ -614,7 +754,9 @@ function Steps({ steps }: { steps: ChatMessage[] }) {
         {steps.map((s) => (
           <div key={s.message_id} className={`step step-${s.kind}`}>
             <div className="step-label">{s.kind === "thought" ? "Thinking" : "Tools"}</div>
-            <div className="small pre-wrap">{s.content || "—"}</div>
+            <div className="small pre-wrap" dir="auto">
+              {s.content || "—"}
+            </div>
           </div>
         ))}
       </details>
@@ -636,9 +778,15 @@ function Message({ m }: { m: ChatMessage }) {
     );
   }
   const placeholder = m.role === "agent" && (m.content === "…" || m.content === "") && !m.attachments?.length;
+  // A voice message: the player first, its transcription under it.
+  const voice = (m.attachments ?? []).filter(isAudio);
+  const others = (m.attachments ?? []).filter((a) => !isAudio(a));
   return (
     <div className={`msg ${m.role} ${m.pending ? "pending" : ""}`} data-mid={m.message_id}>
       <div className="bubble">
+        {voice.map((a, i) => (
+          <Attachment key={`v${i}`} a={a} />
+        ))}
         {placeholder ? (
           <span className="typing-dots">
             <span />
@@ -648,17 +796,28 @@ function Message({ m }: { m: ChatMessage }) {
         ) : m.role === "agent" ? (
           <Markdown html={html} />
         ) : (
-          m.content && <div className="pre-wrap">{m.content}</div>
+          m.content && (
+            <div className={`pre-wrap ${voice.length ? "transcript" : ""}`} dir="auto">
+              {m.content}
+            </div>
+          )
         )}
-        {m.attachments?.length > 0 && (
+        {others.length > 0 && (
           <div className="attachments">
-            {m.attachments.map((a, i) => (
+            {others.map((a, i) => (
               <Attachment key={i} a={a} />
             ))}
           </div>
         )}
       </div>
-      {m.content.trim() && !placeholder && !m.pending && <CopyButton text={m.content} className="msg-copy" label="Copy message" />}
+      <div className="msg-foot">
+        {m.pending && voice.length > 0 && !m.content ? (
+          <span>Transcribing…</span>
+        ) : (
+          <span title={m.created_at ? new Date(m.created_at).toLocaleString() : undefined}>{msgTime(m.created_at)}</span>
+        )}
+        {m.content.trim() && !placeholder && !m.pending && <CopyButton text={m.content} className="msg-copy" label="Copy message" />}
+      </div>
     </div>
   );
 }
@@ -701,6 +860,7 @@ function Markdown({ html }: { html: string }) {
   return (
     <div
       className="md"
+      dir="auto"
       ref={ref}
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={async (e) => {
@@ -951,9 +1111,34 @@ function NotifyButton() {
   );
 }
 
+const isAudio = (a: ChatAttachment) => a.type === "audio" || (a.content_type ?? "").startsWith("audio/");
+
 function Attachment({ a }: { a: ChatAttachment }) {
   if (a.error || !a.url) return <span className="file-chip muted">⚠ {a.filename}: {a.error ?? "unavailable"}</span>;
   const url = absUrl(a.url);
+  if (isAudio(a)) {
+    const src = url.startsWith("blob:") ? url : `${url}${url.includes("?") ? "&" : "?"}inline=1`;
+    return (
+      <audio
+        className="voice"
+        controls
+        preload="metadata"
+        src={src}
+        // Chrome's recordings have no duration in their header ("Infinity"):
+        // seeking to the end once makes the browser work it out.
+        onLoadedMetadata={(e) => {
+          const el = e.currentTarget;
+          if (el.duration !== Infinity) return;
+          const reset = () => {
+            el.removeEventListener("durationchange", reset);
+            el.currentTime = 0;
+          };
+          el.addEventListener("durationchange", reset);
+          el.currentTime = 1e7;
+        }}
+      />
+    );
+  }
   const isImage = a.type === "image" || IMAGE_TYPES.includes(a.content_type ?? "");
   if (isImage) {
     const src = url.startsWith("blob:") ? url : `${url}${url.includes("?") ? "&" : "?"}inline=1`;

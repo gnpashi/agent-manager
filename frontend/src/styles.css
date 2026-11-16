@@ -781,8 +781,19 @@ tr.clickable:hover td {
   position: relative;
   flex-wrap: wrap;
 }
-.msg-copy {
+.msg-foot {
   flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.msg.user .msg-foot {
+  justify-content: flex-end;
+}
+.msg-copy {
   border: none;
   background: none;
   color: var(--muted);
@@ -792,12 +803,6 @@ tr.clickable:hover td {
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.15s;
-}
-.msg.user .msg-copy {
-  text-align: right;
-}
-.msg.agent .msg-copy {
-  text-align: left;
 }
 .msg:hover .msg-copy,
 .msg-copy:focus-visible {
@@ -1214,4 +1219,49 @@ tr.clickable:hover td {
     bottom: max(16px, env(safe-area-inset-bottom));
     width: auto;
   }
+}
+
+/* ---------- voice messages ---------- */
+.composer .mic {
+  min-width: 52px;
+}
+.composer.recording {
+  align-items: center;
+}
+.rec-indicator {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: blink 1.2s infinite;
+}
+audio.voice {
+  display: block;
+  width: min(260px, 62vw);
+  height: 40px;
+}
+.transcript {
+  margin-top: 6px;
+  font-size: 0.95em;
+}
+.voice-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--danger);
+  font-size: 13px;
+}
+.voice-failed span {
+  flex: 1;
+  min-width: 180px;
 }
