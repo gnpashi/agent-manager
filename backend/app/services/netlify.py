@@ -196,6 +196,18 @@ def check_served_as_html(url: str) -> str:
     except httpx.HTTPError:
         return ""  # can't tell from here; not an error
     ctype = r.headers.get("content-type", "")
+    try:
+        landed = str(r.url)  # after redirects
+    except RuntimeError:
+        landed = url
+    if r.status_code in (401, 403) or ("netlify.com" in landed and "netlify.app" not in landed):
+        # Since July 2026, Netlify creates projects as private by default on new
+        # teams (also through the API), and there is no API to change it.
+        return (
+            "The site is private on Netlify, so visitors get a login page. Make it public once in Netlify: "
+            "Project configuration > General > Visitor access > Project visibility > Public. To make future "
+            "sites public automatically: Team settings > General > Visitor access > Default project visibility > Public."
+        )
     if r.status_code == 200 and "text/html" not in ctype:
         return f"Netlify serves the home page as '{ctype or 'unknown type'}' instead of HTML, so browsers show it as text."
     return ""

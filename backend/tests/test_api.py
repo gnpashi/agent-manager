@@ -821,3 +821,20 @@ def test_publish_checks_html_and_reports_wrong_content_type(authed, fake, netlif
     )
     r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
     assert r.status_code == 200 and "instead of HTML" in r.json()["warning"]
+
+def test_publish_warns_when_netlify_project_is_private(authed, fake, netlify_fake, token, monkeypatch):
+    import httpx
+
+    from app.services import netlify
+    from app.settings import get_settings
+    from fake_netlify import GOOD_TOKEN
+
+    authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
+    aid = _create(authed, token, "bot-one")
+    _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>"})
+    monkeypatch.setattr(get_settings(), "site_verify", True)
+    monkeypatch.setattr(netlify.httpx, "get", lambda url, **kw: httpx.Response(401, request=httpx.Request("GET", url)))
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 200
+    w = r.json()["warning"]
+    assert "private on Netlify" in w and "Project visibility > Public" in w
