@@ -104,3 +104,16 @@ def test_format_tool_calls():
     assert lines[3] == "🔧 tool()"
     assert format_tool_calls("bad") == ""
 
+
+
+def test_time_skill_follows_israel_summer_and_winter_time():
+    from datetime import datetime, timezone
+
+    from app.services.agent_service import AgentService
+
+    svc = AgentService(None, None)
+    winter = svc._time_skill(datetime(2026, 1, 15, 12, tzinfo=timezone.utc)).decode()
+    summer = svc._time_skill(datetime(2026, 7, 15, 12, tzinfo=timezone.utc)).decode()
+    assert "description: Your clock and the user's: Israel (Jerusalem) time, Asia/Jerusalem, now UTC+02:00 — winter time" in winter
+    assert "now UTC+03:00 — summer time (daylight saving)" in summer
+    assert winter.startswith("---\nname: local-time\n")

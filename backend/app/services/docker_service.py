@@ -127,7 +127,7 @@ class DockerService:
             image,
             name=f"picoclaw-{name}",
             # Official image entrypoint runs `picoclaw gateway` once config.json exists.
-            environment={"PICOCLAW_GATEWAY_HOST": "0.0.0.0", "TZ": "UTC"},
+            environment={"PICOCLAW_GATEWAY_HOST": "0.0.0.0", "TZ": self.s.agent_timezone},
             volumes={volume: {"bind": PICOCLAW_HOME, "mode": "rw"}},
             labels={LABEL: "true", LABEL_ID: agent_id, "agent-manager.role": "agent"},
             network=self.s.agent_network,
@@ -223,6 +223,10 @@ class DockerService:
             self.client.containers.get(container_id).remove(force=True)
         except NotFound:
             pass
+
+    def container_env(self, container_id: str) -> dict[str, str]:
+        env = self.client.containers.get(container_id).attrs.get("Config", {}).get("Env") or []
+        return dict(e.split("=", 1) for e in env if "=" in e)
 
     def inspect(self, container_id: str) -> dict | None:
         try:

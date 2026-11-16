@@ -414,8 +414,9 @@ class AgentService:
                 self._refresh_balance_quietly(agent)
                 try:
                     self.ensure_website_skill(agent)
+                    self.ensure_time_skill(agent)
                 except Exception:  # noqa: BLE001
-                    log.exception("website skill failed for %s", agent.name)
+                    log.exception("manager skills failed for %s", agent.name)
         except Exception as e:  # noqa: BLE001 - surface any Docker error to the UI
             log.exception("provisioning %s failed", agent.name)
             self._set_error(agent, f"Provisioning failed: {e}")
@@ -604,6 +605,72 @@ Maintained by Agent Manager. Do not edit.
         if self.docker.read_file(agent.container_id, f"{PICOCLAW_HOME}/{self.WEBSITE_SKILL}") != content:
             self.docker.write_files(agent.container_id, {self.WEBSITE_SKILL: content})
 
+    # ---------- local time ----------
+    TIME_SKILL = "workspace/skills/local-time/SKILL.md"
+
+    def _time_skill(self, now: datetime | None = None) -> bytes:
+        """Tells the agent which clock it runs on. The description (part of the
+        system prompt) names the zone and whether it is summer or winter time;
+        the refresher rewrites it when that changes."""
+        from zoneinfo import ZoneInfo
+
+        name = self.s.agent_timezone
+        local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(name))
+        off = local.utcoffset() or timedelta(0)
+        mins = int(off.total_seconds() // 60)
+        utc = f"UTC{'+' if mins >= 0 else '-'}{abs(mins) // 60:02d}:{abs(mins) % 60:02d}"
+        dst = local.dst()
+        season = "" if dst is None or name == "UTC" else (" — summer time (daylight saving)" if dst else " — winter time (standard time)")
+        where = {"Asia/Jerusalem": "Israel (Jerusalem)"}.get(name, name)
+        desc = f"Your clock and the user's: {where} time, {name}, now {utc}{season}. The Current Time in your context is already local."
+        text = f"""---
+name: local-time
+description: {desc}
+---
+# Local time
+
+Maintained by Agent Manager. Do not edit.
+
+- The user is in {where}. The "Current Time" in your context, file times, reminders and scheduled tasks all use {name} time ({utc} right now{season.replace(" — ", ", ")}).
+- When the user says "at 8", "tomorrow" or "tonight", they mean {where} time. Answer with times in {where} time too; don't convert to UTC unless asked.
+- Summer and winter time switch automatically; this note is updated when they do.
+"""
+        return text.encode()
+
+    def ensure_time_skill(self, agent: Agent) -> None:
+        if not agent.container_id or agent.status in (AgentStatus.CREATING, AgentStatus.DELETING):
+            return
+        content = self._time_skill()
+        if self.docker.read_file(agent.container_id, f"{PICOCLAW_HOME}/{self.TIME_SKILL}") != content:
+            self.docker.write_files(agent.container_id, {self.TIME_SKILL: content})
+
+    def apply_timezone(self) -> list[str]:
+        """Containers created with another time zone (TZ is fixed when a
+        container is created) are recreated on the same image and volume, so
+        nothing in the workspace changes. Stopped agents stay stopped."""
+        changed = []
+        for agent in self.all():
+            if not agent.container_id or agent.status in (AgentStatus.CREATING, AgentStatus.DELETING, AgentStatus.STARTING):
+                continue
+            try:
+                current = self.docker.container_env(agent.container_id).get("TZ")
+            except Exception:  # noqa: BLE001 - container gone; the reconciler deals with it
+                continue
+            if current == self.s.agent_timezone:
+                continue
+            was_stopped = agent.status == AgentStatus.STOPPED
+            log.info("recreating %s for time zone %s (was %s)", agent.name, self.s.agent_timezone, current)
+            old = agent.container_id
+            self.docker.stop(old)
+            self.docker.remove_container(old)
+            self._create_and_start(agent, agent.image)
+            if self._await_health(agent, "timezone_set", alert=False):
+                self.ensure_time_skill(agent)
+            if was_stopped:
+                self.stop(agent.id)
+            changed.append(agent.name)
+        return changed
+
     def site_status(self, agent_id: str) -> dict:
         from . import netlify
 
@@ -768,8 +835,9 @@ Maintained by Agent Manager. Do not edit.
                 log.exception("balance refresh failed for %s", agent.name)
             try:
                 self.ensure_website_skill(agent)  # also brings older agents up to date
+                self.ensure_time_skill(agent)  # follows summer/winter time
             except Exception:  # noqa: BLE001
-                log.exception("website skill update failed for %s", agent.name)
+                log.exception("manager skills update failed for %s", agent.name)
 
     # ---------- web chat ----------
     def chat_endpoint(self, agent_id: str) -> tuple[str, str, str]:

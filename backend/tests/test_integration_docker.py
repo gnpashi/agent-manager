@@ -508,3 +508,39 @@ def test_real_docker_publish_site(token, monkeypatch):
             svc.delete(a.id)
         db.close()
         fake.close()
+
+
+def test_real_docker_time_zone(token, monkeypatch):
+    """Agents run on Israel time; changing AGENT_TIMEZONE recreates existing
+    containers on the same volume (stopped agents stay stopped)."""
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(name="it-tz", description="", provider="deepseek", model="deepseek-chat", api_key="sk-x",
+                       api_base="", telegram_token=token, allow_from=["42"])  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        assert d.container_env(agent.container_id)["TZ"] == "Asia/Jerusalem"
+        skill = d.read_file(agent.container_id, "/root/.picoclaw/workspace/skills/local-time/SKILL.md").decode()
+        assert "Asia/Jerusalem" in skill and "Israel" in skill
+        assert svc.apply_timezone() == []  # nothing to do
+
+        d.write_files(agent.container_id, {"workspace/marker.txt": b"keep me"})
+        monkeypatch.setattr(get_settings(), "agent_timezone", "Europe/London")
+        old = agent.container_id
+        assert svc.apply_timezone() == ["it-tz"]
+        assert agent.container_id != old and agent.status == "running"
+        assert d.container_env(agent.container_id)["TZ"] == "Europe/London"
+        assert d.read_file(agent.container_id, "/root/.picoclaw/workspace/marker.txt") == b"keep me"
+        assert "Europe/London" in d.read_file(agent.container_id, "/root/.picoclaw/workspace/skills/local-time/SKILL.md").decode()
+
+        svc.stop(agent.id)
+        monkeypatch.setattr(get_settings(), "agent_timezone", "Asia/Jerusalem")
+        assert svc.apply_timezone() == ["it-tz"]
+        assert agent.status == "stopped" and d.inspect(agent.container_id)["status"] == "exited"
+        assert d.container_env(agent.container_id)["TZ"] == "Asia/Jerusalem"
+    finally:
+        svc.delete(agent.id)
+        db.close()

@@ -109,6 +109,7 @@ The bot answers only the users in "Allowed Telegram users".
   - **Limits:** at most one publish per 20 seconds, and 50 per day, per agent.
   - **Existing agents:** turn it on in the Site tab, under "Let the agent publish by itself" (this restarts the agent).
   - **Self-healing:** PicoClaw connects to its MCP servers only once, at startup. If the manager is unreachable at that moment, the agent's message loop never starts. The manager therefore restarts any agent that started without connecting, and only agents that have connected before.
+- **Local time:** agents run on Israel time (`AGENT_TIMEZONE=Asia/Jerusalem`), so the current time the agent sees, reminders and scheduled tasks use it, and summer/winter time switch automatically. A `local-time` skill tells the agent the zone and whether it's summer or winter time. Changing the zone recreates existing agents' containers when the manager starts; their data is kept, and stopped agents stay stopped.
 - **Telegram is optional:** an agent can be web-chat only. You can connect or disconnect a bot later in Settings. "Allowed Telegram users" is required only when a bot is connected.
 - **Files tab:** browse the agent's workspace, and upload, download or delete files.
 - **Persona tab:** edit the agent's `AGENT.md` (instructions), `SOUL.md` (personality), `USER.md`, `HEARTBEAT.md` (periodic tasks) and `memory/MEMORY.md`. PicoClaw re-reads these files on change, so no restart is needed.

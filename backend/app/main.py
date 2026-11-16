@@ -20,6 +20,9 @@ log = logging.getLogger("agent-manager")
 
 
 async def _reconcile_loop(interval: int) -> None:
+    # First, agents created with another time zone are recreated (a few
+    # seconds each), before the reconciler starts looking at them.
+    await asyncio.to_thread(_apply_timezone)
     while True:
         await asyncio.sleep(interval)
         try:
@@ -104,6 +107,18 @@ async def _balance_loop(interval: int) -> None:
         except Exception:  # noqa: BLE001
             log.exception("balance refresh failed")
         await asyncio.sleep(interval)
+
+
+def _apply_timezone() -> None:
+    db = session_factory()()
+    try:
+        changed = AgentService(db, docker_service()).apply_timezone()
+        if changed:
+            log.info("time zone %s applied to: %s", get_settings().agent_timezone, ", ".join(changed))
+    except Exception:  # noqa: BLE001
+        log.exception("applying the agents' time zone failed")
+    finally:
+        db.close()
 
 
 def _join_chat_network() -> None:

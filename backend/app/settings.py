@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     agent_cpus: float = 0.5
     agent_pids_limit: int = 256
     agent_start_timeout: int = 45
+    # The agents' clock (the time they see, reminders, scheduled tasks). A
+    # region name, so summer/winter time switch by themselves.
+    agent_timezone: str = "Asia/Jerusalem"
 
     # Telegram bot token validation via getMe
     telegram_api_base: str = "https://api.telegram.org"
@@ -79,6 +82,18 @@ class Settings(BaseSettings):
 
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"
+
+    @field_validator("agent_timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo
+
+        v = v.strip() or "UTC"
+        try:
+            ZoneInfo(v)
+        except Exception:  # noqa: BLE001
+            raise ValueError(f"Unknown time zone {v!r}; use a name like Asia/Jerusalem") from None
+        return v
 
     @field_validator("base_path", "portal_base_path")
     @classmethod
