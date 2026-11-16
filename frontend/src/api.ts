@@ -103,7 +103,8 @@ export type ChatMessage = {
   created_at?: string;
   pending?: boolean;
 };
-export type ChatSession = { session_id: string; title: string; updated_at: string; messages: number };
+export type ChatSession = { session_id: string; title: string; updated_at: string; messages: number; renamed?: boolean };
+export type ChatSearchHit = { session_id: string; title: string; message_id: string; role: string; snippet: string; created_at: string };
 export type Uploaded = { path: string; name: string; size: number; content_type: string };
 export type WorkspaceFile = { path: string; size: number; modified: number };
 
@@ -171,6 +172,15 @@ export const api = {
   chatHistory: (id: string, session: string) =>
     request<ChatMessage[]>("GET", `/agents/${id}/chat/history?session_id=${encodeURIComponent(session)}`),
   enableChat: (id: string) => request<Agent>("POST", `/agents/${id}/chat/enable`),
+  renameChat: (id: string, session: string, title: string) =>
+    request<void>("PATCH", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`, { title }),
+  deleteChat: (id: string, session: string) => request<void>("DELETE", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`),
+  searchChat: (id: string, q: string) => request<ChatSearchHit[]>("GET", `/agents/${id}/chat/search?q=${encodeURIComponent(q)}`),
+  pushKey: () => request<{ public_key: string }>("GET", "/push/key"),
+  pushSubscribe: (sub: PushSubscriptionJSON) => request<void>("POST", "/push/subscribe", sub),
+  pushUnsubscribe: (endpoint: string) => request<void>("POST", "/push/unsubscribe", { endpoint }),
+  pushStatus: (endpoint: string) => request<{ subscribed: boolean }>("POST", "/push/status", { endpoint }),
+  pushTest: () => request<{ sent: number }>("POST", "/push/test"),
   files: (id: string) => request<WorkspaceFile[]>("GET", `/agents/${id}/files`),
   deleteFile: (id: string, path: string) => request<void>("DELETE", `/agents/${id}/files?path=${encodeURIComponent(path)}`),
   uploadFile: async (id: string, file: File, folder = "uploads") => {

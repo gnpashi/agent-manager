@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     portal_base_path: str = ""
     portal_title: str = "Chat"
 
+    # Web Push (notifications when an agent answers). The keys are generated
+    # once and kept in the database. Push services want a contact address.
+    push_contact: str = "mailto:admin@example.com"
+    # Only these push services are ever contacted (a browser supplies the URL).
+    push_hosts: str = "fcm.googleapis.com,updates.push.services.mozilla.com,web.push.apple.com,*.push.apple.com,*.notify.windows.com"
+
     # Publishing agent websites to Netlify
     netlify_api_base: str = "https://api.netlify.com/api/v1"
     site_max_mb: int = 100

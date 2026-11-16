@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api";
+import { InstallButton } from "./components";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import NewAgent from "./pages/NewAgent";
@@ -48,6 +49,7 @@ export default function App() {
           <span className="logo">◆</span> Agent Manager
         </Link>
         <div className="topbar-right">
+          <InstallButton />
           <Link to="/users" className="muted">
             Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
           </Link>

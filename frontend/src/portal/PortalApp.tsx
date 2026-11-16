@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, BASE } from "../api";
-import { ErrorBox, Field } from "../components";
+import { ErrorBox, Field, InstallButton } from "../components";
 import Chat, { ChatAgent } from "../pages/Chat";
 
 type Me = {
@@ -62,6 +62,7 @@ export default function PortalApp() {
           <span className="logo">◆</span> {me.agent?.name ?? document.title}
         </span>
         <div className="topbar-right">
+          <InstallButton />
           <span className="muted hide-phone">{me.email}</span>
           <button className="btn ghost sm" onClick={logout}>
             Log out

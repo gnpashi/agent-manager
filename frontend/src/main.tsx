@@ -4,7 +4,10 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { BASE } from "./api";
 import PortalApp from "./portal/PortalApp";
+import { registerServiceWorker } from "./pwa";
 import "./styles.css";
+
+void registerServiceWorker();
 
 // The same build serves the admin panel and the public user portal; the portal
 // server sets window.__PORTAL__ (and has none of the admin API anyway).

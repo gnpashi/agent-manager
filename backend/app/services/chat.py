@@ -33,16 +33,19 @@ from urllib.parse import quote
 
 import httpx
 import websockets
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ..db import session_factory
-from ..models import Agent, ChatMessage
+from ..models import Agent, ChatMessage, ChatSessionMeta
 from ..settings import get_settings
 from .picoclaw_config import GATEWAY_PORT
 
 log = logging.getLogger(__name__)
 
 IDLE_CLOSE_SECONDS = 180  # keep upstream open this long after the last browser leaves
+TURN_MAX_SECONDS = 30 * 60  # ...or while the agent is still working on an answer, up to this long
+FINISH_DELAY = 3.0  # typing can pause between steps; the turn is done if it stays off this long
+STEP_KINDS = ("thought", "tool_calls")
 INLINE_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 INLINE_IMAGE_MAX = 5 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
@@ -179,23 +182,126 @@ def history(agent_id: str, session_id: str, limit: int = 500) -> list[dict]:
         db.close()
 
 
-def sessions(agent_id: str) -> list[dict]:
-    """Conversations of an agent, newest first, titled by their first user message."""
+def sessions(agent_id: str, prefix: str = "") -> list[dict]:
+    """Conversations of an agent, newest first, titled by the name the user gave
+    them or else their first user message."""
     db = _db()
     try:
         rows = db.scalars(
             select(ChatMessage).where(ChatMessage.agent_id == agent_id).order_by(ChatMessage.id)
         ).all()
+        names = {m.session_id: m.title for m in db.scalars(select(ChatSessionMeta).where(ChatSessionMeta.agent_id == agent_id))}
         out: dict[str, dict] = {}
         for r in rows:
-            s = out.setdefault(r.session_id, {"session_id": r.session_id, "title": "", "updated_at": "", "messages": 0})
+            if not r.session_id.startswith(prefix):
+                continue
+            s = out.setdefault(r.session_id, {"session_id": r.session_id, "title": "", "updated_at": "", "messages": 0, "renamed": False})
             s["messages"] += 1
             s["updated_at"] = r.created_at.isoformat()
             if not s["title"] and r.role == "user" and r.content.strip():
                 s["title"] = r.content.strip().splitlines()[0][:60]
+        for sid, s in out.items():
+            if names.get(sid):
+                s["title"], s["renamed"] = names[sid], True
         return sorted(out.values(), key=lambda s: s["updated_at"], reverse=True)
     finally:
         db.close()
+
+
+def rename_session(agent_id: str, session_id: str, title: str) -> None:
+    title = " ".join(title.split())[:120]
+    db = _db()
+    try:
+        row = db.get(ChatSessionMeta, (agent_id, session_id))
+        if row is None:
+            if title:
+                db.add(ChatSessionMeta(agent_id=agent_id, session_id=session_id, title=title))
+        elif title:
+            row.title = title
+        else:  # empty name: back to the automatic title
+            db.delete(row)
+        db.commit()
+    finally:
+        db.close()
+
+
+STORED_FILE_RE = re.compile(r"/chat/files/([0-9a-f]{12}-[A-Za-z0-9._ -]{1,120})$")
+
+
+def delete_session(agent_id: str, session_id: str) -> int:
+    """Remove a conversation's transcript and the files the agent sent in it.
+    Returns the number of messages removed."""
+    db = _db()
+    stored: set[str] = set()
+    try:
+        rows = db.scalars(
+            select(ChatMessage).where(ChatMessage.agent_id == agent_id, ChatMessage.session_id == session_id)
+        ).all()
+        for r in rows:
+            for a in r.attachments or []:
+                m = STORED_FILE_RE.search(str((a or {}).get("url") or ""))
+                if m:
+                    stored.add(m.group(1))
+            db.delete(r)
+        meta = db.get(ChatSessionMeta, (agent_id, session_id))
+        if meta:
+            db.delete(meta)
+        db.commit()
+    finally:
+        db.close()
+    d = os.path.join(get_settings().chat_files_dir, agent_id)
+    for name in stored:
+        try:
+            os.remove(os.path.join(d, name))
+        except OSError:
+            pass
+    return len(rows)
+
+
+def _snippet(text: str, q: str, width: int = 140) -> str:
+    flat = " ".join(text.split())
+    i = flat.lower().find(q.lower())
+    if i < 0:
+        return flat[:width]
+    start = max(0, i - width // 3)
+    out = flat[start : start + width]
+    return ("…" if start else "") + out + ("…" if start + width < len(flat) else "")
+
+
+def search(agent_id: str, q: str, prefix: str = "", limit: int = 40) -> list[dict]:
+    """Messages (questions and answers, not thinking) that contain q, newest first."""
+    q = q.strip()[:100]
+    if len(q) < 2:
+        return []
+    pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    db = _db()
+    try:
+        rows = db.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.agent_id == agent_id,
+                ChatMessage.session_id.startswith(prefix, autoescape=True),
+                ChatMessage.role.in_(("user", "agent")),
+                or_(ChatMessage.kind == "", ChatMessage.kind.is_(None)),
+                ChatMessage.content.ilike(pattern, escape="\\"),
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(limit)
+        ).all()
+    finally:
+        db.close()
+    titles = {s["session_id"]: s["title"] for s in sessions(agent_id, prefix)} if rows else {}
+    return [
+        {
+            "session_id": r.session_id,
+            "title": titles.get(r.session_id, ""),
+            "message_id": r.message_id,
+            "role": r.role,
+            "snippet": _snippet(r.content, q),
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
 
 
 def delete_agent_chat(agent_id: str) -> None:
@@ -225,14 +331,28 @@ class _Session:
     typing: bool = False
     closing: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    hidden: set = field(default_factory=set)  # browsers whose page is in the background
+    # The turn in progress: from the user's message until the agent's answer
+    # is in and it has stopped typing.
+    turn_open: bool = False
+    turn_started: float = 0.0
+    answer: str = ""
+    finisher: asyncio.Task | None = None
+
+    def watched(self) -> bool:
+        """Someone is looking at this conversation right now."""
+        return any(ws not in self.hidden for ws in self.browsers)
 
 
 class ChatHub:
-    def __init__(self, resolve, docker_factory):
+    def __init__(self, resolve, docker_factory, on_answer=None):
         """resolve(agent_id) -> (address, pico_token, container_id); raises ChatUnavailable.
-        docker_factory() -> DockerService (used to read uploaded images)."""
+        docker_factory() -> DockerService (used to read uploaded images).
+        on_answer(agent_id, session_id, text) runs in a thread when a turn
+        finishes while nobody is looking at the conversation (push notifications)."""
         self._resolve = resolve
         self._docker = docker_factory
+        self._on_answer = on_answer
         self._sessions: dict[tuple[str, str], _Session] = {}
         self._reaper: asyncio.Task | None = None
 
@@ -253,9 +373,10 @@ class ChatHub:
 
     def leave(self, s: _Session, ws) -> None:
         s.browsers.discard(ws)
+        s.hidden.discard(ws)
         s.last_activity = time.monotonic()
 
-    async def from_browser(self, s: _Session, raw: str) -> None:
+    async def from_browser(self, s: _Session, raw: str, ws=None) -> None:
         try:
             msg = json.loads(raw)
         except ValueError:
@@ -264,6 +385,10 @@ class ChatHub:
             return
         s.last_activity = time.monotonic()
         if msg.get("type") == "ping":
+            return
+        if msg.get("type") == "visibility":
+            if ws is not None:
+                (s.hidden.discard if (msg.get("payload") or {}).get("visible") else s.hidden.add)(ws)
             return
         if msg.get("type") != "message.send":
             return
@@ -276,6 +401,7 @@ class ChatHub:
             if isinstance(f, dict) and UPLOAD_PATH_RE.match(str(f.get("path") or ""))
         ][:20]
         mid = str(msg.get("id") or uuid.uuid4())
+        s.turn_open, s.turn_started, s.answer = True, time.monotonic(), ""
         out_payload: dict = {"content": content}
         if files:
             out_payload["content"] = (content + "\n\n" if content.strip() else "") + self._files_note(files)
@@ -375,8 +501,9 @@ class ChatHub:
                     continue
                 t = msg.get("type", "")
                 payload = msg.get("payload") or {}
+                s.last_activity = time.monotonic()
                 if t in ("typing.start", "typing.stop"):
-                    s.typing = t == "typing.start"
+                    self._on_typing(s, t == "typing.start")
                 elif t in ("message.create", "message.update", "message.delete", "error"):
                     if payload.get("tool_calls"):
                         text = format_tool_calls(payload["tool_calls"])
@@ -386,6 +513,7 @@ class ChatHub:
                         payload["attachments"] = await asyncio.to_thread(self._keep_attachments, s, payload["attachments"])
                         msg["payload"] = payload
                     await asyncio.to_thread(record, s.agent_id, s.session_id, t, payload)
+                    self._note_answer(s, t, payload)
                 elif t == "pong":
                     continue
                 await self._broadcast(s, msg)
@@ -409,6 +537,52 @@ class ChatHub:
                 await self._broadcast(s, {"type": "status", "payload": {"connected": True, "typing": False}})
                 return
             delay = min(delay * 1.5, 15.0)
+
+    # -- end of turn (for notifications)
+    def _on_typing(self, s: _Session, typing: bool) -> None:
+        s.typing = typing
+        if typing:
+            if s.finisher:
+                s.finisher.cancel()
+        else:
+            self._schedule_finish(s)
+
+    def _note_answer(self, s: _Session, t: str, payload: dict) -> None:
+        if not s.turn_open:
+            return
+        if t == "error":
+            s.answer = "⚠️ " + str(payload.get("message") or "The agent reported an error")
+        elif t in ("message.create", "message.update"):
+            kind = str(payload.get("kind") or ("thought" if payload.get("thought") else ""))
+            content = str(payload.get("content") or "").strip()
+            if kind in STEP_KINDS or payload.get("placeholder"):
+                return
+            if content and content != "…":
+                s.answer = content
+            elif payload.get("attachments"):
+                s.answer = s.answer or "📎 Sent you a file"
+        else:
+            return
+        if s.answer and not s.typing:
+            self._schedule_finish(s)
+
+    def _schedule_finish(self, s: _Session) -> None:
+        if not s.turn_open or not s.answer:
+            return
+        if s.finisher and not s.finisher.done():
+            s.finisher.cancel()
+        s.finisher = asyncio.create_task(self._finish(s))
+
+    async def _finish(self, s: _Session) -> None:
+        await asyncio.sleep(FINISH_DELAY)
+        if s.typing or not s.turn_open or not s.answer:
+            return
+        s.turn_open = False
+        if self._on_answer and not s.watched():
+            try:
+                await asyncio.to_thread(self._on_answer, s.agent_id, s.session_id, s.answer)
+            except Exception:  # noqa: BLE001
+                log.exception("answer notification failed")
 
     def _keep_attachments(self, s: _Session, attachments: list[dict]) -> list[dict]:
         """Copy files the agent sent out of PicoClaw's short-lived media store."""
@@ -462,7 +636,10 @@ class ChatHub:
             await asyncio.sleep(15)
             now = time.monotonic()
             for key, s in list(self._sessions.items()):
-                if not s.browsers and now - s.last_activity > IDLE_CLOSE_SECONDS:
+                # A reply still being worked on keeps the connection, so it is
+                # saved (and notified) even if the phone was locked right after asking.
+                working = s.turn_open and now - s.turn_started < TURN_MAX_SECONDS
+                if not s.browsers and not working and now - s.last_activity > IDLE_CLOSE_SECONDS:
                     self._sessions.pop(key, None)
                     s.closing = True
                     if s.upstream is not None:
@@ -470,6 +647,19 @@ class ChatHub:
                             await s.upstream.close()
                         except Exception:  # noqa: BLE001
                             pass
+
+    async def drop_session(self, agent_id: str, session_id: str) -> None:
+        """The conversation was deleted: disconnect it and tell open tabs."""
+        s = self._sessions.pop((agent_id, session_id), None)
+        if s is None:
+            return
+        s.closing = True
+        await self._broadcast(s, {"type": "session.deleted", "payload": {}})
+        if s.upstream is not None:
+            try:
+                await s.upstream.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def drop_agent(self, agent_id: str) -> None:
         """Close all sessions of an agent (deleted, restarted, chat re-enabled)."""

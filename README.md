@@ -87,6 +87,15 @@ The bot answers only the users in "Allowed Telegram users".
   - **Files to the agent:** attach with 📎, drag-and-drop or paste. Files are saved in the agent's workspace under `uploads/`, and the agent is told their paths. Images are also sent inline, so vision models can see them.
   - **Files from the agent:** the agent sends files with its `send_file` tool. The manager keeps a copy under `/data/chat-files`, because PicoClaw deletes its own copy after about 30 minutes.
   - **Not backed up yet:** chat history and files sent by agents are not included in backups. The workspace, including `uploads/`, is.
+  - **While the agent works:** only the typing dots show. Once the answer is in, its thinking and tool calls are folded into **Show steps** above it.
+  - **Conversations (☰):** switch, rename or delete conversations, and search all of them. A search result opens the conversation at that message. Deleting removes the transcript and the files the agent sent in it. The agent's own memory of the conversation, inside its workspace, stays.
+  - **Copy:** every message and every code block has a Copy button.
+- **Install as an app:** the admin site and the portal can be installed on a phone's home screen (📲 in the top bar). On Android the browser installs it directly. On iPhone, use Safari's Share → **Add to Home Screen**.
+- **Notifications (🔔 in the chat):** a push notification arrives when an agent finishes answering and the conversation isn't open on any screen, for example when the phone is locked. The setting is per device. Each portal user gets notified only about their own conversations, and the admin about the admin's.
+  - **iPhone:** notifications work only from the installed app (iOS 16.4 or later).
+  - **How it works:** standard Web Push, sent directly from the server to the browser's push service (Google, Apple, Mozilla or Microsoft). The message is end-to-end encrypted to the device. The signing keys are generated on first use and stored in the database.
+  - **Contact address:** push services ask for one; set it with `PUSH_CONTACT` (default `mailto:admin@example.com`).
+  - **While the agent is still working:** the manager keeps its connection to the agent for up to 30 minutes after you close the page, so the answer is saved and you're notified.
 - **Websites on Netlify (Site tab):** ask an agent to build a website. It writes static files to `site/` in its workspace; a `website` skill tells every agent this convention.
   - **Publishing:** **Publish** puts the site on Netlify as that agent's own site, `https://<prefix>-<agent>.netlify.app`. Each agent's site is separate (isolated) and at the root of its address.
   - **Snapshots:** nothing goes live until you press Publish again. Unpublish, or deleting the agent, removes the Netlify site.

@@ -63,6 +63,23 @@ def create_portal_app():
     def healthz():
         return {"ok": True}
 
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest():
+        # Install as an app (phone home screen). Paths are relative to this file,
+        # so the app works under any base path.
+        from fastapi.responses import JSONResponse
+
+        icons = [
+            {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            {"src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ]
+        return JSONResponse(
+            {"name": s.portal_title, "short_name": s.portal_title[:12], "start_url": "./", "scope": "./", "display": "standalone",
+             "background_color": "#3b5bdb", "theme_color": "#3b5bdb", "icons": icons},
+            media_type="application/manifest+json",
+        )
+
     dist = os.path.abspath(s.frontend_dist)
     if os.path.isdir(dist):
         app.mount("/assets", StaticFiles(directory=os.path.join(dist, "assets")), name="assets")

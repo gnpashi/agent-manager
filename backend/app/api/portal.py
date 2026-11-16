@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,9 +26,13 @@ from ..services.agent_service import AgentService
 from ..services.notifier import notify
 from ..settings import get_settings
 from .routes import (
+    SessionRenameIn,
     _read_body,
+    add_push_routes,
     chat_file_response,
+    delete_chat_session,
     docker_service,
+    rename_chat_session,
     run_chat_socket,
     workspace_file_response,
 )
@@ -195,17 +199,50 @@ def _svc(db: Session) -> AgentService:
 def chat_sessions(agent_id: str, user: User = Depends(owned_agent)):
     from ..services import chat
 
-    prefix = session_prefix(user)
-    return [s for s in chat.sessions(agent_id) if s["session_id"].startswith(prefix)]
+    return chat.sessions(agent_id, session_prefix(user))
+
+
+def _own_session(user: User, session_id: str) -> None:
+    if not session_id.startswith(session_prefix(user)) or not re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id):
+        raise HTTPException(404, "Not found")
 
 
 @router.get("/agents/{agent_id}/chat/history")
 def chat_history(agent_id: str, session_id: str, user: User = Depends(owned_agent)):
     from ..services import chat
 
-    if not session_id.startswith(session_prefix(user)) or not re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id):
-        raise HTTPException(404, "Not found")
+    _own_session(user, session_id)
     return chat.history(agent_id, session_id)
+
+
+@router.patch("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204)
+async def chat_rename(agent_id: str, session_id: str, body: SessionRenameIn, user: User = Depends(owned_agent)):
+    _own_session(user, session_id)
+    await rename_chat_session(agent_id, session_id, body.title)
+    return Response(status_code=204)
+
+
+@router.delete("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204)
+async def chat_delete(agent_id: str, session_id: str, user: User = Depends(owned_agent)):
+    _own_session(user, session_id)
+    await delete_chat_session(agent_id, session_id)
+    return Response(status_code=204)
+
+
+@router.get("/agents/{agent_id}/chat/search")
+def chat_search(agent_id: str, q: str = "", user: User = Depends(owned_agent)):
+    from ..services import chat
+
+    return chat.search(agent_id, q, session_prefix(user))
+
+
+def _push_owner(user: User = Depends(current_user)) -> str:
+    if user.status != UserStatus.APPROVED:
+        raise HTTPException(403, "Your account isn't approved yet")
+    return f"user:{user.id}"
+
+
+add_push_routes(router, _push_owner)
 
 
 @router.post("/agents/{agent_id}/files/upload")

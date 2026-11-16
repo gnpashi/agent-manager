@@ -294,8 +294,10 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
             async def send_text(self, text):
                 self.got.append(json.loads(text))
 
+        answered = []
+
         async def run():
-            hub = chat_mod.ChatHub(resolve, DockerService)
+            hub = chat_mod.ChatHub(resolve, DockerService, on_answer=lambda *a: answered.append(a))
             b = Browser()
             s = await hub.join(agent.id, "s1", b)
             assert b.got[0] == {"type": "status", "payload": {"connected": True, "typing": False}}
@@ -323,6 +325,8 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no reply after reconnect")
+            # The phone is locked while it thinks: notified once the answer is in.
+            await hub.from_browser(s, json.dumps({"type": "visibility", "payload": {"visible": False}}), b)
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u4", "payload": {"content": "think hard"}}))
             for _ in range(60):
                 if any(m["type"] == "message.update" and m["payload"].get("content") == "Done thinking: **all good**." for m in b.got):
@@ -330,6 +334,11 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no answer to the thinking turn")
+            for _ in range(60):
+                if answered:
+                    break
+                await asyncio.sleep(0.1)
+            assert answered == [(agent.id, "s1", "Done thinking: **all good**.")], answered
             await hub.drop_agent(agent.id)
             return b.got
 

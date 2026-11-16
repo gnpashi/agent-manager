@@ -465,7 +465,10 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     u = db.get(User, user_id)
     if u is None:
         raise HTTPException(404, "User not found")
+    from ..services import push
+
     db.add(Event(action="user_deleted", details=u.email))
+    push.delete_owner(db, f"user:{u.id}")
     db.delete(u)
     db.commit()
     return Response(status_code=204)
@@ -544,11 +547,116 @@ def chat_hub():
             finally:
                 db.close()
 
-        _hub = ChatHub(resolve, docker_service)
+        _hub = ChatHub(resolve, docker_service, on_answer=notify_answer)
     return _hub
 
 
 SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _plain(text: str, limit: int = 180) -> str:
+    """A notification line from markdown: no code blocks, links or markup."""
+    text = re.sub(r"```.*?(```|$)", " [code] ", text, flags=re.S)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[*_`#>|~]+", "", text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def notify_answer(agent_id: str, session_id: str, text: str) -> None:
+    """The agent answered while nobody was looking: notify the conversation's
+    owner (a portal user for their u<id>- sessions, else the admin)."""
+    from sqlalchemy import select
+
+    from ..models import Agent, User, UserStatus
+    from ..services import push
+
+    s = get_settings()
+    db = session_factory()()
+    try:
+        agent = db.get(Agent, agent_id)
+        if agent is None:
+            return
+        m = re.match(r"^u([0-9a-f]{8})-", session_id)
+        if m:
+            user = db.scalars(
+                select(User).where(User.agent_id == agent_id, User.id.startswith(m.group(1)), User.status == UserStatus.APPROVED)
+            ).first()
+            if user is None:
+                return
+            owner, url = f"user:{user.id}", f"{s.portal_base_path}/?session={session_id}"
+        else:
+            owner, url = "admin", f"{s.base_path}/agents/{agent_id}?session={session_id}"
+        push.send(db, owner, {"title": agent.name, "body": _plain(text) or "New message", "url": url, "tag": f"{agent_id}:{session_id}"})
+    finally:
+        db.close()
+
+
+# ---------- push notifications (both apps; owner_dep says whose devices) ----------
+class PushSubIn(BaseModel):
+    endpoint: str
+    keys: dict[str, str] = {}
+
+
+class EndpointIn(BaseModel):
+    endpoint: str = ""
+
+
+def add_push_routes(r: APIRouter, owner_dep) -> None:
+    from ..services import push
+
+    @r.get("/push/key")
+    def push_key(owner: str = Depends(owner_dep), db: Session = Depends(get_db)):
+        return {"public_key": push.public_key(db)}
+
+    @r.post("/push/subscribe", status_code=204)
+    def push_subscribe(body: PushSubIn, owner: str = Depends(owner_dep), db: Session = Depends(get_db)):
+        try:
+            push.subscribe(db, owner, body.model_dump())
+        except push.PushError as e:
+            raise HTTPException(400, str(e)) from None
+        return Response(status_code=204)
+
+    @r.post("/push/unsubscribe", status_code=204)
+    def push_unsubscribe(body: EndpointIn, owner: str = Depends(owner_dep), db: Session = Depends(get_db)):
+        push.unsubscribe(db, owner, body.endpoint)
+        return Response(status_code=204)
+
+    @r.post("/push/status")
+    def push_status(body: EndpointIn, owner: str = Depends(owner_dep), db: Session = Depends(get_db)):
+        return {"subscribed": push.has_subscription(db, owner, body.endpoint)}
+
+    @r.post("/push/test")
+    def push_test(owner: str = Depends(owner_dep), db: Session = Depends(get_db)):
+        sent = push.send(db, owner, {"title": "Notifications are on", "body": "You'll get a notification when your agent answers.",
+                                     "url": "", "tag": "test"})  # fmt: skip
+        if not sent:
+            raise HTTPException(502, "The push service didn't accept the notification. Try turning notifications off and on again.")
+        return {"sent": sent}
+
+
+def _admin_owner(_: str = Depends(require_admin)) -> str:
+    return "admin"
+
+
+add_push_routes(router, _admin_owner)
+
+
+class SessionRenameIn(BaseModel):
+    title: str = ""
+
+
+async def rename_chat_session(agent_id: str, session_id: str, title: str) -> None:
+    from ..services import chat
+
+    await asyncio.to_thread(chat.rename_session, agent_id, session_id, title[:200])
+
+
+async def delete_chat_session(agent_id: str, session_id: str) -> None:
+    from ..services import chat
+
+    await asyncio.to_thread(chat.delete_session, agent_id, session_id)
+    await chat_hub().drop_session(agent_id, session_id)
 
 
 @router.get("/agents/{agent_id}/chat/sessions", dependencies=[Depends(require_admin)])
@@ -557,6 +665,32 @@ def chat_sessions(agent_id: str, svc: AgentService = Depends(service)):
 
     _call(svc.get, agent_id)
     return chat.sessions(agent_id)
+
+
+@router.patch("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204, dependencies=[Depends(require_admin)])
+async def chat_rename(agent_id: str, session_id: str, body: SessionRenameIn, db: Session = Depends(get_db)):
+    _call(AgentService(db, docker_service()).get, agent_id)
+    if not SESSION_RE.match(session_id):
+        raise HTTPException(400, "Invalid session id")
+    await rename_chat_session(agent_id, session_id, body.title)
+    return Response(status_code=204)
+
+
+@router.delete("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204, dependencies=[Depends(require_admin)])
+async def chat_delete(agent_id: str, session_id: str, db: Session = Depends(get_db)):
+    _call(AgentService(db, docker_service()).get, agent_id)
+    if not SESSION_RE.match(session_id):
+        raise HTTPException(400, "Invalid session id")
+    await delete_chat_session(agent_id, session_id)
+    return Response(status_code=204)
+
+
+@router.get("/agents/{agent_id}/chat/search", dependencies=[Depends(require_admin)])
+def chat_search(agent_id: str, q: str = "", svc: AgentService = Depends(service)):
+    from ..services import chat
+
+    _call(svc.get, agent_id)
+    return chat.search(agent_id, q)
 
 
 @router.get("/agents/{agent_id}/chat/history", dependencies=[Depends(require_admin)])
@@ -647,7 +781,7 @@ async def run_chat_socket(ws: WebSocket, agent_id: str, session_id: str) -> None
     try:
         while True:
             raw = await ws.receive_text()
-            await hub.from_browser(s, raw)
+            await hub.from_browser(s, raw, ws)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

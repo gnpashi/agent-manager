@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { Agent } from "./api";
+import { useInstall } from "./pwa";
 
 export function StatusBadge({ status }: { status: Agent["status"] }) {
   return (
@@ -91,5 +92,37 @@ export function ConfirmDelete({
         </div>
       </div>
     </div>
+  );
+}
+
+/** "Install app" in the top bar: the browser's own prompt where it exists
+ *  (Android/desktop Chrome), Add-to-Home-Screen steps on iPhone/iPad. */
+export function InstallButton() {
+  const { mode, install } = useInstall();
+  const [help, setHelp] = useState(false);
+  if (!mode) return null;
+  return (
+    <span className="install">
+      <button className="btn ghost sm" onClick={() => (mode === "prompt" ? install() : setHelp((h) => !h))} title="Install as an app">
+        📲 <span className="hide-phone">Install app</span>
+      </button>
+      {help && (
+        <div className="popover" role="dialog">
+          <strong>Add to your Home Screen</strong>
+          <ol>
+            <li>
+              Tap the <b>Share</b> button <span aria-hidden>⬆︎</span> in Safari.
+            </li>
+            <li>
+              Choose <b>Add to Home Screen</b>.
+            </li>
+            <li>Open it from the new icon. Notifications work only from there.</li>
+          </ol>
+          <button className="btn sm" onClick={() => setHelp(false)}>
+            Got it
+          </button>
+        </div>
+      )}
+    </span>
   );
 }

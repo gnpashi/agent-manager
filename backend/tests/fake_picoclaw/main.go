@@ -269,6 +269,9 @@ func picoLoop(c net.Conn, r *bufio.Reader) {
 			continue
 		}
 		reply := "echo: " + strings.SplitN(content, "\n", 2)[0]
+		if strings.Contains(content, "code please") {
+			reply = "Here you go:\n\n```python\nprint('hi')\n```"
+		}
 		if len(media) > 0 {
 			reply += fmt.Sprintf(" | got %d image(s)", len(media))
 		}

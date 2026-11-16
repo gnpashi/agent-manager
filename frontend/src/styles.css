@@ -672,14 +672,183 @@ tr.clickable:hover td {
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
-.chat-sessions {
-  width: auto;
-  max-width: 260px;
-  padding: 4px 8px;
-  font-size: 13px;
+.chat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(320px, 55vw);
 }
-.chat-head > span {
+.chat-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-head .conn {
   margin-left: auto;
+}
+/* Conversations: a panel over the messages */
+.sessions-panel {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: min(380px, 100%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  box-shadow: 4px 0 16px rgba(0, 0, 0, 0.12);
+}
+.sessions-search {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.sessions-search input {
+  flex: 1;
+}
+.sessions-panel > .alert {
+  margin: 8px;
+}
+.sessions-list {
+  flex: 1;
+  overflow-y: auto;
+}
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border-bottom: 1px solid var(--border);
+  padding: 2px 6px 2px 0;
+}
+.session-row.active {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.session-row.editing {
+  padding: 8px;
+}
+.session-row.editing input {
+  flex: 1;
+  min-width: 0;
+}
+.session-open,
+.session-row.hit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 10px 12px;
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.session-row.hit {
+  padding-right: 12px;
+}
+.session-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hit-snippet {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+.hit-snippet mark {
+  background: color-mix(in srgb, var(--warn) 35%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.session-actions {
+  display: flex;
+  flex-shrink: 0;
+}
+.pad {
+  padding: 12px;
+}
+/* Copy buttons */
+.msg {
+  position: relative;
+  flex-wrap: wrap;
+}
+.msg-copy {
+  flex-basis: 100%;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.msg.user .msg-copy {
+  text-align: right;
+}
+.msg.agent .msg-copy {
+  text-align: left;
+}
+.msg:hover .msg-copy,
+.msg-copy:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .msg-copy {
+    opacity: 0.75;
+  }
+}
+.code-wrap {
+  position: relative;
+}
+.copy-code {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border: 1px solid #ffffff33;
+  border-radius: 6px;
+  background: #ffffff14;
+  color: var(--code-text);
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.msg.flash .bubble {
+  outline: 3px solid color-mix(in srgb, var(--warn) 70%, transparent);
+  transition: outline-color 0.5s;
+}
+/* Install / notifications popovers */
+.install {
+  position: relative;
+}
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: min(300px, 86vw);
+  padding: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.popover ol {
+  margin: 8px 0;
+  padding-left: 20px;
 }
 .chat-list {
   flex: 1;
@@ -864,6 +1033,7 @@ tr.clickable:hover td {
   align-items: flex-end;
   gap: 8px;
   padding: 10px;
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--border);
 }
 .composer textarea {
@@ -1033,4 +1203,15 @@ tr.clickable:hover td {
 .steps .step-tool_calls .pre-wrap {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   word-break: break-word;
+}
+@media (max-width: 640px) {
+  /* On phones, popovers are a card at the bottom of the screen. */
+  .popover {
+    position: fixed;
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    width: auto;
+  }
 }

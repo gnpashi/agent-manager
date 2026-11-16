@@ -1,8 +1,9 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Agent, BASE, ChatAttachment, ChatMessage, ChatSession, Uploaded, api, fmtBytes } from "../api";
+import { Agent, BASE, ChatAttachment, ChatMessage, ChatSearchHit, ChatSession, Uploaded, api, fmtBytes } from "../api";
 import { ErrorBox } from "../components";
+import { PushState, disablePush, enablePush, pushState } from "../pwa";
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -28,6 +29,30 @@ function fitHeight(el: HTMLTextAreaElement) {
 }
 
 const randomId = () => Math.random().toString(36).slice(2, 10);
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older browsers / non-secure pages
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+// A notification link opens a specific conversation: ?session=...
+function sessionFromUrl(): string | null {
+  const sid = new URLSearchParams(location.search).get("session");
+  return sid && /^[A-Za-z0-9_-]{1,64}$/.test(sid) ? sid : null;
+}
 const storeKey = (agentId: string) => `am-chat-session-${agentId}`;
 function loadSession(agentId: string): string | null {
   try {
@@ -64,6 +89,8 @@ export default function Chat({
   const newSessionId = () => `${sessionPrefix}${randomId()}`;
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string>(() => {
+    const linked = sessionFromUrl();
+    if (linked && (linked === defaultSession || linked.startsWith(sessionPrefix))) return linked;
     const saved = loadSession(agent.id);
     return saved && (saved === defaultSession || saved.startsWith(sessionPrefix)) ? saved : defaultSession;
   });
@@ -76,6 +103,16 @@ export default function Chat({
   const [error, setError] = useState<string | null>(null);
   const [enabling, setEnabling] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const headRef = useRef<HTMLDivElement>(null);
+  const [panel, setPanel] = useState(false);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!sessionFromUrl()) return;
+    const url = new URL(location.href);
+    url.searchParams.delete("session");
+    history.replaceState(history.state, "", url.toString());
+  }, []);
   const wsRef = useRef<WebSocket | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -101,6 +138,13 @@ export default function Chat({
       .chatHistory(agent.id, sessionId)
       .then((h) => !cancelled && setMessages(h))
       .catch((e) => !cancelled && setError(e.message));
+    // Tell the server whether this page is being looked at: it notifies the
+    // phone only when nobody is watching the conversation.
+    const sendVisibility = () => {
+      const ws = wsRef.current;
+      if (ws?.readyState === WebSocket.OPEN)
+        ws.send(JSON.stringify({ type: "visibility", payload: { visible: document.visibilityState === "visible" } }));
+    };
     loadSessions();
 
     // Merge only the fields a protocol message actually carries (an update has no
@@ -122,6 +166,7 @@ export default function Chat({
         `${proto}://${location.host}${BASE}/api/agents/${agent.id}/chat/ws?session_id=${encodeURIComponent(sessionId)}`,
       );
       wsRef.current = ws;
+      ws.onopen = sendVisibility;
       ws.onmessage = (ev) => {
         let msg: { type: string; payload?: Record<string, unknown> };
         try {
@@ -173,6 +218,10 @@ export default function Chat({
           case "message.delete":
             setMessages((list) => list.filter((m) => m.message_id !== p.message_id));
             break;
+          case "session.deleted":
+            // Deleted in another tab or device.
+            setSessionId(newSessionId());
+            break;
           case "user.message":
             upsert({
               message_id: String(p.message_id),
@@ -202,6 +251,7 @@ export default function Chat({
     };
     connect();
     const onVisible = () => {
+      sendVisibility();
       const ws = wsRef.current;
       if (document.visibilityState === "visible" && ws && ws.readyState > WebSocket.OPEN) {
         clearTimeout(retry);
@@ -219,11 +269,28 @@ export default function Chat({
   }, [agent.id, agent.chat_enabled, running, sessionId, loadSessions]);
 
   useEffect(() => {
+    if (focusId) {
+      // Opened from a search result: show that message.
+      const el = listRef.current?.querySelector(`[data-mid="${CSS.escape(focusId)}"]`);
+      if (el) {
+        stick.current = false;
+        el.scrollIntoView({ block: "center" });
+        el.classList.add("flash");
+        setTimeout(() => el.classList.remove("flash"), 2000);
+        setFocusId(null);
+      }
+      return;
+    }
     if (stick.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages, typing]);
+  }, [messages, typing, focusId]);
 
   function addFiles(files: FileList | File[]) {
-    for (const file of Array.from(files)) {
+    for (let file of Array.from(files)) {
+      // Pasted screenshots are all called "image.png"; give them a useful name.
+      if (/^image\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+        file = new File([file], `pasted-${stamp}.${file.name.split(".").pop()}`, { type: file.type });
+      }
       const key = `${file.name}-${file.size}-${Math.random()}`;
       if (file.size > MAX_UPLOAD) {
         setPending((p) => [...p, { key, file, status: "error", error: "Larger than 25 MB" }]);
@@ -333,32 +400,63 @@ export default function Chat({
   return (
     <div
       className={`card chat ${dragging ? "dragging" : ""}`}
-      onDragOver={(e) => {
+      // Counting enter/leave keeps the overlay steady while moving over messages.
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
         e.preventDefault();
+        dragDepth.current += 1;
         setDragging(true);
       }}
-      onDragLeave={() => setDragging(false)}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
       onDrop={(e) => {
         e.preventDefault();
+        dragDepth.current = 0;
         setDragging(false);
         if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
       }}
     >
-      <div className="chat-head">
-        <select value={sessionId} onChange={(e) => setSessionId(e.target.value)} className="chat-sessions" aria-label="Conversation">
-          {sessionOptions.map((s) => (
-            <option key={s.session_id} value={s.session_id}>
-              {s.title || (s.messages ? `Conversation (${s.messages} messages)` : "New conversation")}
-            </option>
-          ))}
-        </select>
-        <button className="btn sm" onClick={() => setSessionId(newSessionId())} title="Start a new conversation (the agent starts without this conversation's context)">
-          + New chat
+      <div className="chat-head" ref={headRef}>
+        <button className="btn sm chat-title" onClick={() => setPanel((v) => !v)} aria-expanded={panel} title="Conversations: switch, search, rename, delete">
+          <span aria-hidden>☰</span>
+          <span className="chat-title-text">{sessionTitle(sessionOptions.find((s) => s.session_id === sessionId))}</span>
         </button>
-        <span className={`small ${connected ? "ok" : "muted"}`} title={reason}>
-          {connected ? "● Connected" : `○ ${reason || "Connecting…"}`}
+        <button className="btn sm" onClick={() => setSessionId(newSessionId())} title="Start a new conversation (the agent starts without this conversation's context)">
+          + New<span className="hide-phone">&nbsp;chat</span>
+        </button>
+        <span className={`small conn ${connected ? "ok" : "muted"}`} title={reason || "Connected"}>
+          {connected ? "●" : "○"}
+          <span className="hide-phone"> {connected ? "Connected" : reason || "Connecting…"}</span>
         </span>
+        <NotifyButton />
       </div>
+      {panel && (
+        <SessionsPanel
+          agentId={agent.id}
+          top={headRef.current?.offsetHeight ?? 49}
+          sessions={sessionOptions}
+          current={sessionId}
+          onClose={() => setPanel(false)}
+          onOpen={(sid, mid) => {
+            setPanel(false);
+            if (mid) setFocusId(mid);
+            if (sid !== sessionId) setSessionId(sid);
+          }}
+          onChanged={loadSessions}
+          onDeleted={(sid) => {
+            loadSessions();
+            if (sid === sessionId) {
+              const next = sessions.find((s) => s.session_id !== sid);
+              setSessionId(next ? next.session_id : newSessionId());
+            }
+          }}
+        />
+      )}
 
       <div
         className="chat-list"
@@ -441,7 +539,12 @@ export default function Chat({
             }
           }}
           onPaste={(e) => {
-            const files = Array.from(e.clipboardData.files);
+            let files = Array.from(e.clipboardData.files);
+            if (!files.length)
+              files = Array.from(e.clipboardData.items)
+                .filter((i) => i.kind === "file")
+                .map((i) => i.getAsFile())
+                .filter((f): f is File => f !== null);
             if (files.length) {
               e.preventDefault();
               addFiles(files);
@@ -534,7 +637,7 @@ function Message({ m }: { m: ChatMessage }) {
   }
   const placeholder = m.role === "agent" && (m.content === "…" || m.content === "") && !m.attachments?.length;
   return (
-    <div className={`msg ${m.role} ${m.pending ? "pending" : ""}`}>
+    <div className={`msg ${m.role} ${m.pending ? "pending" : ""}`} data-mid={m.message_id}>
       <div className="bubble">
         {placeholder ? (
           <span className="typing-dots">
@@ -543,7 +646,7 @@ function Message({ m }: { m: ChatMessage }) {
             <span />
           </span>
         ) : m.role === "agent" ? (
-          <div className="md" dangerouslySetInnerHTML={{ __html: html }} />
+          <Markdown html={html} />
         ) : (
           m.content && <div className="pre-wrap">{m.content}</div>
         )}
@@ -555,7 +658,296 @@ function Message({ m }: { m: ChatMessage }) {
           </div>
         )}
       </div>
+      {m.content.trim() && !placeholder && !m.pending && <CopyButton text={m.content} className="msg-copy" label="Copy message" />}
     </div>
+  );
+}
+
+function CopyButton({ text, className, label }: { text: string; className: string; label: string }) {
+  const [done, setDone] = useState<boolean | null>(null);
+  return (
+    <button
+      type="button"
+      className={className}
+      title={label}
+      aria-label={label}
+      onClick={async () => {
+        setDone(await copyText(text));
+        setTimeout(() => setDone(null), 1500);
+      }}
+    >
+      {done === null ? "⧉ Copy" : done ? "✓ Copied" : "Couldn't copy"}
+    </button>
+  );
+}
+
+// Agent markdown with a Copy button on every code block.
+function Markdown({ html }: { html: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelectorAll("pre").forEach((pre) => {
+      if (pre.parentElement?.classList.contains("code-wrap")) return;
+      const wrap = document.createElement("div");
+      wrap.className = "code-wrap";
+      pre.replaceWith(wrap);
+      wrap.appendChild(pre);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "copy-code";
+      btn.textContent = "Copy";
+      wrap.appendChild(btn);
+    });
+  }, [html]);
+  return (
+    <div
+      className="md"
+      ref={ref}
+      dangerouslySetInnerHTML={{ __html: html }}
+      onClick={async (e) => {
+        const btn = (e.target as HTMLElement).closest(".copy-code");
+        if (!btn) return;
+        const code = btn.parentElement?.querySelector("pre")?.innerText ?? "";
+        btn.textContent = (await copyText(code)) ? "Copied" : "Couldn't copy";
+        setTimeout(() => (btn.textContent = "Copy"), 1500);
+      }}
+    />
+  );
+}
+
+const sessionTitle = (s?: ChatSession) =>
+  s?.title || (s?.messages ? `Conversation (${s.messages} messages)` : "New conversation");
+
+function when(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
+  if (days < 1 && d.getDate() === new Date().getDate()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function SessionsPanel({
+  agentId,
+  top,
+  sessions,
+  current,
+  onClose,
+  onOpen,
+  onChanged,
+  onDeleted,
+}: {
+  agentId: string;
+  top: number;
+  sessions: ChatSession[];
+  current: string;
+  onClose: () => void;
+  onOpen: (sessionId: string, messageId?: string) => void;
+  onChanged: () => void;
+  onDeleted: (sessionId: string) => void;
+}) {
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<ChatSearchHit[] | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (q.trim().length < 2) return setHits(null);
+    let stale = false;
+    const t = setTimeout(() => {
+      api
+        .searchChat(agentId, q.trim())
+        .then((r) => !stale && setHits(r))
+        .catch((e) => !stale && setError(e.message));
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [q, agentId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function rename(sid: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.renameChat(agentId, sid, name);
+      setEditing(null);
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(s: ChatSession) {
+    if (!confirm(`Delete "${sessionTitle(s)}"? Its messages and the files the agent sent in it are removed. This can't be undone.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteChat(agentId, s.session_id);
+      onDeleted(s.session_id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const needle = q.trim().toLowerCase();
+  const mark = (text: string) => {
+    const i = text.toLowerCase().indexOf(needle);
+    if (!needle || i < 0) return text;
+    return (
+      <>
+        {text.slice(0, i)}
+        <mark>{text.slice(i, i + needle.length)}</mark>
+        {text.slice(i + needle.length)}
+      </>
+    );
+  };
+
+  return (
+    <div className="sessions-panel" role="dialog" aria-label="Conversations" style={{ top }}>
+      <div className="sessions-search">
+        <input type="search" placeholder="Search all conversations…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={matchMedia("(pointer: fine)").matches} />
+        <button className="btn sm ghost" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+      <ErrorBox error={error} />
+      <div className="sessions-list">
+        {hits !== null ? (
+          hits.length === 0 ? (
+            <p className="muted small pad">No messages match “{q.trim()}”.</p>
+          ) : (
+            hits.map((h) => (
+              <button key={h.message_id} className="session-row hit" onClick={() => onOpen(h.session_id, h.message_id)}>
+                <span className="session-name">{h.title || "Conversation"}</span>
+                <span className="muted small">{when(h.created_at)}</span>
+                <span className="hit-snippet small">
+                  <b>{h.role === "user" ? "You: " : ""}</b>
+                  {mark(h.snippet)}
+                </span>
+              </button>
+            ))
+          )
+        ) : (
+          sessions.map((s) =>
+            editing === s.session_id ? (
+              <form
+                key={s.session_id}
+                className="session-row editing"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  rename(s.session_id);
+                }}
+              >
+                <input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Conversation name" />
+                <button className="btn sm primary" disabled={busy}>
+                  Save
+                </button>
+                <button type="button" className="btn sm ghost" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <div key={s.session_id} className={`session-row ${s.session_id === current ? "active" : ""}`}>
+                <button className="session-open" onClick={() => onOpen(s.session_id)}>
+                  <span className="session-name">{sessionTitle(s)}</span>
+                  <span className="muted small">{when(s.updated_at)}</span>
+                </button>
+                {s.messages > 0 && (
+                  <span className="session-actions">
+                    <button
+                      className="btn sm ghost"
+                      title="Rename"
+                      aria-label="Rename"
+                      onClick={() => {
+                        setEditing(s.session_id);
+                        setName(s.renamed ? s.title : "");
+                      }}
+                    >
+                      ✎
+                    </button>
+                    <button className="btn sm ghost" title="Delete" aria-label="Delete" disabled={busy} onClick={() => remove(s)}>
+                      🗑
+                    </button>
+                  </span>
+                )}
+              </div>
+            ),
+          )
+        )}
+      </div>
+    </div>
+  );
+}
+
+const PUSH_LABEL: Record<PushState, string> = {
+  unsupported: "This browser can't show notifications",
+  "needs-install": "On iPhone/iPad, add this site to your Home Screen first (Share → Add to Home Screen), then turn notifications on from there",
+  denied: "Notifications are blocked for this site. Allow them in the browser's site settings",
+  off: "Notify me on this device when the agent answers",
+  on: "Notifications are on for this device. Tap to turn off",
+};
+
+// Bell: push notifications on this device when an answer arrives while the
+// chat isn't open (phone locked, app in the background).
+function NotifyButton() {
+  const [state, setState] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => {
+    pushState().then(setState).catch(() => setState("unsupported"));
+  }, []);
+  if (state === null || state === "unsupported") return null;
+  return (
+    <span className="install">
+      <button
+        className={`btn sm ${state === "on" ? "" : "ghost"}`}
+        title={PUSH_LABEL[state]}
+        aria-label={PUSH_LABEL[state]}
+        aria-pressed={state === "on"}
+        disabled={busy}
+        onClick={async () => {
+          if (state === "needs-install" || state === "denied") return setMsg(PUSH_LABEL[state]);
+          setBusy(true);
+          setMsg(null);
+          try {
+            if (state === "on") {
+              setState(await disablePush());
+              setMsg("Notifications are off for this device.");
+            } else {
+              const next = await enablePush();
+              setState(next);
+              if (next === "on") {
+                await api.pushTest();
+                setMsg("Done. You'll get a notification when the agent answers and this chat isn't open.");
+              } else setMsg(PUSH_LABEL[next]);
+            }
+          } catch (e) {
+            setMsg((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {state === "on" ? "🔔" : "🔕"}
+      </button>
+      {msg && (
+        <div className="popover right" role="status" onClick={() => setMsg(null)}>
+          {msg}
+        </div>
+      )}
+    </span>
   );
 }
 
