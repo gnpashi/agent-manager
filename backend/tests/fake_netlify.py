@@ -1,9 +1,7 @@
 """Minimal fake of the Netlify API used by the publishing tests."""
 
-import io
 import json
 import threading
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GOOD_TOKEN = "nfp_good_token_123456"
@@ -14,6 +12,8 @@ class FakeNetlify:
         self.sites: dict[str, dict] = {}
         self.taken = {"me-taken-agent"}  # names owned by someone else
         self.deploys: dict[str, dict] = {}
+        self.blobs: dict[str, bytes] = {}  # sha1 -> content Netlify already has
+        self.uploads: list[str] = []
         self.calls: list[tuple[str, str]] = []
         fake = self
 
@@ -57,19 +57,37 @@ class FakeNetlify:
                         del fake.sites[sid]
                         return self._send(204)
                 if method == "POST" and parts[:1] == ["sites"] and parts[2:] == ["deploys"]:
+                    # File-digest deploy: {"files": {"/path": sha1}}; zip uploads are not accepted.
                     sid = parts[1]
                     if sid not in fake.sites:
                         return self._send(404, {"message": "Not Found"})
-                    assert self.headers.get("Content-Type") == "application/zip"
-                    with zipfile.ZipFile(io.BytesIO(body)) as z:
-                        files = {n: z.read(n) for n in z.namelist()}
+                    assert self.headers.get("Content-Type", "").startswith("application/json"), "expected a digest deploy"
+                    manifest = json.loads(body)["files"]
                     did = f"deploy-{len(fake.deploys) + 1}"
-                    fake.deploys[did] = {"id": did, "site_id": sid, "state": "uploaded", "files": files}
-                    return self._send(200, {"id": did, "state": "uploaded"})
+                    required = sorted({sha for sha in manifest.values() if sha not in fake.blobs})
+                    fake.deploys[did] = {"id": did, "site_id": sid, "state": "uploading", "manifest": manifest,
+                                         "required": set(required)}  # fmt: skip
+                    return self._send(200, {"id": did, "state": "uploading", "required": required})
+                if method == "PUT" and parts[:1] == ["deploys"] and parts[2:3] == ["files"]:
+                    import hashlib
+                    from urllib.parse import unquote
+
+                    d = fake.deploys[parts[1]]
+                    path = "/" + unquote("/".join(parts[3:]))
+                    assert self.headers.get("Content-Type") == "application/octet-stream"
+                    sha = hashlib.sha1(body).hexdigest()
+                    assert d["manifest"].get(path) == sha, f"unexpected upload {path}"
+                    assert sha in d["required"], f"{path} uploaded although Netlify already has it"
+                    fake.blobs[sha] = body
+                    d["required"].discard(sha)
+                    fake.uploads.append(path)
+                    return self._send(200, {"id": sha})
                 if method == "GET" and parts[:1] == ["deploys"]:
                     d = fake.deploys[parts[1]]
-                    d["state"] = "ready"  # processing finishes by the first poll
-                    fake.sites[d["site_id"]]["files"] = d["files"]
+                    if d["required"]:
+                        return self._send(200, {"id": d["id"], "state": "uploading"})
+                    d["state"] = "ready"
+                    fake.sites[d["site_id"]]["files"] = {p.lstrip("/"): fake.blobs[s] for p, s in d["manifest"].items()}
                     return self._send(200, {"id": d["id"], "state": "ready"})
                 return self._send(404, {"message": f"no route {method} {path}"})
 
@@ -78,6 +96,9 @@ class FakeNetlify:
 
             def do_POST(self):
                 self._route("POST")
+
+            def do_PUT(self):
+                self._route("PUT")
 
             def do_DELETE(self):
                 self._route("DELETE")

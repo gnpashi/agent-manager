@@ -134,6 +134,8 @@ def _call_tool(agent_id: str, name: str) -> dict:
             db.add(Event(agent_id=agent_id, action="published_by_agent", details=st["published"]["url"]))
             db.commit()
             note = f" Skipped: {', '.join(st['skipped'])}." if st.get("skipped") else ""
+            if st.get("warning"):
+                note += f" Warning: {st['warning']}"
             return _text(f"Published. The website is live at {st['published']['url']} ({st['published']['files']} files).{note}")
         return _text(f"Unknown tool: {name}", True)
     finally:

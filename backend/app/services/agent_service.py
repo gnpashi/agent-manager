@@ -643,11 +643,14 @@ Maintained by Agent Manager. Do not edit.
         except NotFound:
             raise AgentError("There is no site/ folder yet. Ask the agent to build the website first.", 400) from None
         try:
-            zip_bytes, info = netlify.build_zip(
+            files, info = netlify.collect_files(
                 raw, max_files=self.s.site_max_files, max_bytes=self.s.site_max_mb * 1024 * 1024
             )
             if not info["has_index"]:
                 raise AgentError("site/index.html is missing: the site needs a home page", 400)
+            problem = netlify.html_problem(files["index.html"])
+            if problem:
+                raise AgentError(f"Not published: {problem}", 400)
             rec = self.db.get(PublishedSite, agent.id)
             if rec and netlify.get_site(cfg["token"], rec.netlify_site_id) is None:
                 self.db.delete(rec)  # deleted on Netlify's side: start over
@@ -672,7 +675,7 @@ Maintained by Agent Manager. Do not edit.
                 )
                 self.db.add(rec)
                 self.db.commit()  # keep the site even if the first deploy fails, so a retry reuses it
-            deploy = netlify.deploy_zip(cfg["token"], rec.netlify_site_id, zip_bytes)
+            deploy = netlify.deploy_files(cfg["token"], rec.netlify_site_id, files)
         except netlify.NetlifyError as e:
             _event(self.db, agent, "publish_failed", str(e))
             self.db.commit()
@@ -680,10 +683,14 @@ Maintained by Agent Manager. Do not edit.
         rec.last_deploy_id = deploy.get("id", "")
         rec.files, rec.bytes = info["files"], info["bytes"]
         rec.published_at = datetime.now(timezone.utc)
-        _event(self.db, agent, "published", f"{rec.url} ({info['files']} files)")
+        _event(self.db, agent, "published", f"{rec.url} ({info['files']} files, {deploy.get('_uploaded', 0)} uploaded)")
         self.db.commit()
         self.ensure_website_skill(agent)
-        return {**self.site_status(agent_id), "skipped": info["skipped"]}
+        warning = netlify.check_served_as_html(rec.url)
+        if warning:
+            _event(self.db, agent, "publish_warning", warning)
+            self.db.commit()
+        return {**self.site_status(agent_id), "skipped": info["skipped"], "warning": warning}
 
     def set_self_publish(self, agent_id: str, enabled: bool) -> Agent:
         """Give (or take away) the agent's publish_website tool. Restarts it."""

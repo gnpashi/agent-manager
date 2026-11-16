@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     netlify_api_base: str = "https://api.netlify.com/api/v1"
     site_max_mb: int = 100
     site_max_files: int = 5000
+    site_verify: bool = True  # after publishing, check the home page is served as HTML
 
     reconcile_interval: int = 30
     frontend_dist: str = "../frontend/dist"

@@ -20,6 +20,7 @@ os.environ.update(
         "AGENT_START_TIMEOUT": "40",
         "FRONTEND_DIST": f"{_tmp}/no-frontend",
         "BACKUP_DIR": f"{_tmp}/backups",
+        "SITE_VERIFY": "false",
     }
 )
 

@@ -732,10 +732,14 @@ def test_publish_site_to_netlify(authed, fake, netlify_fake, token):
     skill = fake.volume_files["picoclaw-bot-one-data"]["workspace/skills/website/SKILL.md"].decode()
     assert "live at https://me-bot-one.netlify.app" in skill  # the agent knows its address
 
-    # Republish: same Netlify site, new deploy with the new content.
+    assert sorted(netlify_fake.uploads) == ["/about.html", "/css/style.css", "/index.html"]
+
+    # Republish: same Netlify site, new deploy; only the changed file is uploaded.
+    netlify_fake.uploads.clear()
     _write_site(fake, "bot-one", {"index.html": b"<h1>v2</h1>"})
     authed.post(f"/api/agents/{aid}/site/publish", headers=H)
     assert len(netlify_fake.sites) == 1 and len(netlify_fake.deploys) == 2
+    assert netlify_fake.uploads == ["/index.html"]
     assert next(iter(netlify_fake.sites.values()))["files"]["index.html"] == b"<h1>v2</h1>"
 
     # Deleted on Netlify's side: the next publish creates a new site.
@@ -754,7 +758,7 @@ def test_site_name_taken_and_delete_agent_removes_site(authed, fake, netlify_fak
 
     authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
     aid = _create(authed, token, "taken-agent")  # me-taken-agent belongs to someone else
-    _write_site(fake, "taken-agent", {"index.html": b"x"})
+    _write_site(fake, "taken-agent", {"index.html": b"<h1>x</h1>"})
     pub = authed.post(f"/api/agents/{aid}/site/publish", headers=H).json()["published"]
     assert pub["site_name"] == "me-taken-agent-2"
     assert len(netlify_fake.sites) == 1
@@ -762,12 +766,11 @@ def test_site_name_taken_and_delete_agent_removes_site(authed, fake, netlify_fak
     assert netlify_fake.sites == {}  # deleting the agent removes its website
 
 
-def test_build_zip_skips_links_and_unsafe_paths():
+def test_collect_files_skips_links_and_unsafe_paths():
     import io
     import tarfile
-    import zipfile
 
-    from app.services.netlify import NetlifyError, build_zip
+    from app.services.netlify import NetlifyError, collect_files
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
@@ -781,8 +784,40 @@ def test_build_zip_skips_links_and_unsafe_paths():
         evil = tarfile.TarInfo("site/../config.json")
         evil.size = 1
         tar.addfile(evil, io.BytesIO(b"x"))
-    z, info = build_zip(buf.getvalue(), max_files=100, max_bytes=10_000)
-    assert sorted(zipfile.ZipFile(io.BytesIO(z)).namelist()) == ["a/b.txt", "index.html"]
+    files, info = collect_files(buf.getvalue(), max_files=100, max_bytes=10_000)
+    assert files == {"index.html": b"hi", "a/b.txt": b"b"}
     assert info["has_index"] and len(info["skipped"]) == 2
     with pytest.raises(NetlifyError, match="too large"):
-        build_zip(buf.getvalue(), max_files=100, max_bytes=2)
+        collect_files(buf.getvalue(), max_files=100, max_bytes=2)
+
+
+def test_html_problem_detection():
+    from app.services.netlify import html_problem
+
+    assert html_problem(b"<!DOCTYPE html><html><body>hi</body></html>") == ""
+    assert html_problem("\ufeff<html><body>x</body></html>".encode()) == ""
+    assert "code fence" in html_problem(b"```html\n<html></html>\n```")
+    assert "escaped" in html_problem(b"&lt;!DOCTYPE html&gt;&lt;html&gt;")
+    assert "does not look like HTML" in html_problem(b"Just some text about my bakery")
+
+
+def test_publish_checks_html_and_reports_wrong_content_type(authed, fake, netlify_fake, token, monkeypatch):
+    import httpx
+
+    from app.services import netlify
+    from app.settings import get_settings
+    from fake_netlify import GOOD_TOKEN
+
+    authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
+    aid = _create(authed, token, "bot-one")
+    _write_site(fake, "bot-one", {"index.html": b"```html\n<h1>Hi</h1>\n```"})
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 400 and "code fence" in r.json()["detail"] and netlify_fake.uploads == []
+
+    _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>"})
+    monkeypatch.setattr(get_settings(), "site_verify", True)
+    monkeypatch.setattr(
+        netlify.httpx, "get", lambda url, **kw: httpx.Response(200, headers={"content-type": "text/plain"}, text="<h1>Hi</h1>")
+    )
+    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    assert r.status_code == 200 and "instead of HTML" in r.json()["warning"]

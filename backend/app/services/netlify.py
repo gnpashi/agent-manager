@@ -1,14 +1,15 @@
 """Publishing agent-built static sites to Netlify: one Netlify site per agent.
 
-The agent builds files in workspace/site/. On "Publish" the manager zips that
-folder and deploys it with the admin's Netlify token (stored encrypted in the
+The agent builds files in workspace/site/. On "Publish" the manager uploads that
+folder (file-digest deploy) and deploys it with the admin's Netlify token (stored encrypted in the
 app settings). Agents never see the token: PicoClaw can't send auth headers
 anyway, and a token in an agent's hands could be talked out of it.
 
 API (https://api.netlify.com/api/v1, Bearer token):
   GET    /user                       check the token
   POST   /sites {"name": ...}        create a site (422 if the name is taken)
-  POST   /sites/{id}/deploys         body = zip, Content-Type: application/zip
+  POST   /sites/{id}/deploys         {"files": {"/path": sha1}} -> "required" sha1s
+  PUT    /deploys/{deploy_id}/files/{path}   upload each required file
   GET    /deploys/{deploy_id}        poll until state == "ready" (or "error")
   DELETE /sites/{id}
 """
@@ -17,7 +18,6 @@ import io
 import logging
 import re
 import time
-import zipfile
 
 import httpx
 from sqlalchemy.orm import Session
@@ -127,26 +127,15 @@ def delete_site(token: str, site_id: str) -> None:
         raise NetlifyError(f"Could not delete the Netlify site: {_error_text(r)}")
 
 
-def deploy_zip(token: str, site_id: str, zip_bytes: bytes, timeout: float = 180) -> dict:
-    r = _api(
-        token,
-        "POST",
-        f"/sites/{site_id}/deploys",
-        content=zip_bytes,
-        headers={"Content-Type": "application/zip"},
-        timeout=120,
-    )
-    if r.status_code == 404:
-        raise NetlifyError("Netlify site not found", 404)
-    if r.status_code not in (200, 201):
-        raise NetlifyError(f"Netlify deploy failed: {_error_text(r)}")
-    deploy = r.json()
-    # The upload response doesn't mean it's live: wait for "ready".
+def _wait_ready(token: str, deploy: dict, timeout: float) -> dict:
+    """The upload responses don't mean it's live: wait for state "ready"."""
     deadline = time.monotonic() + timeout
     delay = 1.0
     while deploy.get("state") not in ("ready", "error"):
         if time.monotonic() > deadline:
-            raise NetlifyError(f"Netlify is still processing the deploy (state: {deploy.get('state')}). Check again in a minute.", 504)
+            raise NetlifyError(
+                f"Netlify is still processing the deploy (state: {deploy.get('state')}). Check again in a minute.", 504
+            )
         time.sleep(delay)
         delay = min(delay * 1.5, 5)
         rr = _api(token, "GET", f"/deploys/{deploy['id']}")
@@ -157,15 +146,84 @@ def deploy_zip(token: str, site_id: str, zip_bytes: bytes, timeout: float = 180)
     return deploy
 
 
+def deploy_files(token: str, site_id: str, files: dict[str, bytes], timeout: float = 180) -> dict:
+    """Deploy with file digests (what Netlify recommends over zip uploads; zip
+    deploys have been seen serving index.html as plain text).
+
+    1. POST /sites/{id}/deploys {"files": {"/path": sha1}} -> deploy with "required" sha1s
+    2. PUT  /deploys/{deploy_id}/files/{path} for each file Netlify doesn't have yet
+    3. wait for state "ready"
+    Unchanged files are not uploaded again.
+    """
+    import hashlib
+    from urllib.parse import quote
+
+    digests = {f"/{path}": hashlib.sha1(data).hexdigest() for path, data in files.items()}
+    r = _api(token, "POST", f"/sites/{site_id}/deploys", json={"files": digests}, timeout=60)
+    if r.status_code == 404:
+        raise NetlifyError("Netlify site not found", 404)
+    if r.status_code not in (200, 201):
+        raise NetlifyError(f"Netlify deploy failed: {_error_text(r)}")
+    deploy = r.json()
+    required = set(deploy.get("required") or [])
+    uploaded = 0
+    for path, data in files.items():
+        if digests[f"/{path}"] not in required:
+            continue
+        rr = _api(
+            token,
+            "PUT",
+            f"/deploys/{deploy['id']}/files/{quote(path, safe='/')}",
+            content=data,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=120,
+        )
+        if rr.status_code not in (200, 201):
+            raise NetlifyError(f"Upload of {path} failed: {_error_text(rr)}")
+        required.discard(digests[f"/{path}"])  # identical files share one upload
+        uploaded += 1
+    deploy = _wait_ready(token, deploy, timeout)
+    deploy["_uploaded"] = uploaded
+    return deploy
+
+
+def check_served_as_html(url: str) -> str:
+    """After publishing: does the home page come back as HTML? Returns a warning or ""."""
+    if not get_settings().site_verify:
+        return ""
+    try:
+        r = httpx.get(url, timeout=10, follow_redirects=True)
+    except httpx.HTTPError:
+        return ""  # can't tell from here; not an error
+    ctype = r.headers.get("content-type", "")
+    if r.status_code == 200 and "text/html" not in ctype:
+        return f"Netlify serves the home page as '{ctype or 'unknown type'}' instead of HTML, so browsers show it as text."
+    return ""
+
+
+def html_problem(data: bytes) -> str:
+    """index.html that is not really HTML: escaped markup, or wrapped in a
+    markdown code fence. Browsers then show the source instead of the page."""
+    text = data.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+    head = text[:2000].lower()
+    if text.startswith("```"):
+        return "site/index.html starts with a markdown code fence (```). Remove the ``` lines so the file is plain HTML."
+    if "&lt;html" in head or "&lt;!doctype" in head or ("&lt;" in head and "<" not in head):
+        return "site/index.html contains escaped HTML (&lt; instead of <). Write the real HTML characters."
+    if not any(tag in head for tag in ("<html", "<!doctype", "<body", "<head", "<div", "<h1", "<p", "<main", "<section")):
+        return "site/index.html does not look like HTML (no <html>, <body> or similar tags)."
+    return ""
+
+
 # ----------------------------------------------------------------- packaging
-def build_zip(site_tar: bytes, *, max_files: int, max_bytes: int) -> tuple[bytes, dict]:
-    """Turn a docker get_archive of workspace/site into a zip of its contents.
-    Only regular files; links and special files are skipped and reported."""
+def collect_files(site_tar: bytes, *, max_files: int, max_bytes: int) -> tuple[dict[str, bytes], dict]:
+    """Regular files from a docker get_archive of workspace/site, by path
+    relative to site/. Links, special files and unsafe paths are skipped and reported."""
     import tarfile
 
-    out = io.BytesIO()
+    files: dict[str, bytes] = {}
     info = {"files": 0, "bytes": 0, "skipped": [], "has_index": False}
-    with tarfile.open(fileobj=io.BytesIO(site_tar)) as tar, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    with tarfile.open(fileobj=io.BytesIO(site_tar)) as tar:
         for m in tar:
             rel = m.name.split("/", 1)[1] if "/" in m.name else ""  # strip the leading "site/"
             if not rel or m.isdir():
@@ -183,11 +241,11 @@ def build_zip(site_tar: bytes, *, max_files: int, max_bytes: int) -> tuple[bytes
             if info["bytes"] > max_bytes:
                 raise NetlifyError(f"Site is too large (max {max_bytes // (1024 * 1024)} MB)")
             f = tar.extractfile(m)
-            z.writestr(rel, f.read() if f else b"")
+            files[rel] = f.read() if f else b""
             info["files"] += 1
             if rel == "index.html":
                 info["has_index"] = True
-    return out.getvalue(), info
+    return files, info
 
 
 def site_name_for(prefix: str, agent_name: str, attempt: int = 0) -> str:
