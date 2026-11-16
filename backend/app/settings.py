@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     agent_timezone: str = "Asia/Jerusalem"
     # Most tool calls an agent may make while answering one message.
     agent_max_tool_iterations: int = 200
+    # How many conversations an agent answers at the same time (PicoClaw: 1).
+    agent_max_parallel_turns: int = 3
 
     # Telegram bot token validation via getMe
     telegram_api_base: str = "https://api.telegram.org"

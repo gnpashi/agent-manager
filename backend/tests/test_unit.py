@@ -135,3 +135,4 @@ def test_config_sets_max_tool_iterations():
     cfg = AgentConfigInput(provider="deepseek", model="deepseek-chat", api_key="k", telegram_token="", allow_from=[],
                            pico_token="p", max_tool_iterations=200)  # fmt: skip
     assert build_config(cfg)["agents"]["defaults"]["max_tool_iterations"] == 200
+    assert build_config(cfg)["agents"]["defaults"]["max_parallel_turns"] == 3

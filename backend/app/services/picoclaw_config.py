@@ -39,6 +39,7 @@ class AgentConfigInput:
     mcp_url: str = ""  # Agent Manager's MCP server (publish_website tool); "" = off
     mcp_token: str = ""
     max_tool_iterations: int = 200
+    max_parallel_turns: int = 3
     extra_tools: dict = field(default_factory=dict)
 
 
@@ -113,6 +114,7 @@ def build_config(cfg: AgentConfigInput) -> dict:
                 "restrict_to_workspace": True,
                 "model_name": MODEL_ALIAS,
                 "max_tool_iterations": cfg.max_tool_iterations,
+                "max_parallel_turns": cfg.max_parallel_turns,
             }
         },
         "model_list": [model_entry],

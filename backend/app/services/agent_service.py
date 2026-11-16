@@ -98,6 +98,7 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
         mcp_url=get_settings().agent_mcp_url if _secret(agent, "mcp_token") else "",
         mcp_token=_secret(agent, "mcp_token"),
         max_tool_iterations=get_settings().agent_max_tool_iterations,
+        max_parallel_turns=get_settings().agent_max_parallel_turns,
     )
     return {"config.json": render_config(cfg), ".security.yml": SECURITY_YML}
 
@@ -105,7 +106,8 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
 def config_rev() -> str:
     """Changes when the manager writes agent configs differently, so existing
     agents are brought up to date once (see AgentService.bring_up_to_date)."""
-    return f"2;iter={get_settings().agent_max_tool_iterations}"
+    s = get_settings()
+    return f"2;iter={s.agent_max_tool_iterations};parallel={s.agent_max_parallel_turns}"
 
 
 def parse_docker_time(value: str) -> datetime | None:

@@ -554,6 +554,7 @@ def test_real_docker_time_zone(token, monkeypatch):
 
         cfg = json.loads(d.read_file(agent.container_id, "/root/.picoclaw/config.json"))
         assert cfg["agents"]["defaults"]["max_tool_iterations"] == 200
+        assert cfg["agents"]["defaults"]["max_parallel_turns"] == 3
         db.delete(db.get(AppSetting, f"config_rev:{agent.id}"))
         db.commit()
         monkeypatch.setattr(get_settings(), "agent_max_tool_iterations", 150)
