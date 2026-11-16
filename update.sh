@@ -12,14 +12,22 @@ main() {
   fi
   [ -f .env ] || { echo "No .env found. Run ./setup.sh first."; exit 1; }
 
-  echo "==> Pulling latest code"
-  before=$(git rev-parse HEAD)
-  git pull --ff-only
-  after=$(git rev-parse HEAD)
-  if [ "$before" = "$after" ]; then
-    echo "    Already up to date (rebuilding anyway)."
-  else
-    git --no-pager log --oneline "$before..$after" | sed 's/^/    /'
+  if [ "${AM_UPDATE_REEXEC:-}" != "1" ]; then
+    echo "==> Pulling latest code"
+    before=$(git rev-parse HEAD)
+    git pull --ff-only
+    after=$(git rev-parse HEAD)
+    if [ "$before" = "$after" ]; then
+      echo "    Already up to date (rebuilding anyway)."
+    else
+      git --no-pager log --oneline "$before..$after" | sed 's/^/    /'
+      # Bash already loaded this (old) script into memory. If the pull changed it,
+      # run the new version instead, or new steps (e.g. new services) are skipped.
+      if ! git diff --quiet "$before" "$after" -- update.sh; then
+        echo "==> update.sh itself changed; running the new version"
+        AM_UPDATE_REEXEC=1 exec bash "$PWD/update.sh" "$@"
+      fi
+    fi
   fi
 
   local base=(docker compose -f deploy/docker-compose.yml --env-file .env)
@@ -69,22 +77,32 @@ main() {
     "${compose[@]}" up -d --build "${services[@]}"
   fi
 
-  echo "==> Waiting for the app"
-  local base_path healthy=""
+  echo "==> Waiting for the admin app and the user portal"
+  local base_path healthy="" svc
   base_path=$(grep -E '^BASE_PATH=' .env | cut -d= -f2- | tr -d "'\"" || true)
-  for _ in $(seq 1 30); do
-    if [ "$("${compose[@]}" ps --format '{{.Health}}' app 2>/dev/null)" = "healthy" ]; then
-      healthy=1
-      break
-    fi
+  for _ in $(seq 1 45); do
+    healthy=1
+    for svc in app portal; do
+      [ "$("${compose[@]}" ps --format '{{.Health}}' "$svc" 2>/dev/null)" = "healthy" ] || healthy=""
+    done
+    [ -n "$healthy" ] && break
     sleep 2
   done
-  "${compose[@]}" ps app
+  "${compose[@]}" ps app portal
   if [ -z "$healthy" ]; then
-    echo
-    echo "!! The app did not become healthy. Last log lines:"
-    "${compose[@]}" logs --tail 40 app || true
+    for svc in app portal; do
+      if [ "$("${compose[@]}" ps --format '{{.Health}}' "$svc" 2>/dev/null)" != "healthy" ]; then
+        echo
+        echo "!! $svc did not become healthy. Last log lines:"
+        "${compose[@]}" logs --tail 40 "$svc" || true
+      fi
+    done
     exit 1
+  fi
+  if curl -fsS -o /dev/null "http://127.0.0.1:8001/healthz"; then
+    echo "    OK: user portal answers on http://127.0.0.1:8001 (point your Cloudflare Tunnel here)."
+  else
+    echo "!! The user portal does not answer on http://127.0.0.1:8001."
   fi
   if [ "$mode" != "public" ]; then
     if curl -fsS -o /dev/null "http://127.0.0.1:8000${base_path}/"; then
