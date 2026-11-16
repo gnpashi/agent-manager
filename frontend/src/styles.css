@@ -1009,3 +1009,12 @@ tr.clickable:hover td {
     display: none;
   }
 }
+
+/* iOS zooms into inputs with a font below 16px when they get focus. */
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}

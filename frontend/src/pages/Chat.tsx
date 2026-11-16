@@ -19,6 +19,14 @@ function renderMarkdown(text: string): string {
 // Server URLs are relative to the app ("api/agents/..."); make them absolute under BASE.
 const absUrl = (url: string) => (url.startsWith("http") || url.startsWith("/") ? url : `${BASE}/${url}`);
 
+// Grow the text box with its content (up to ~6 lines). Borders included, so a
+// single line has exactly the CSS height and nothing jumps when it resets.
+function fitHeight(el: HTMLTextAreaElement) {
+  el.style.height = "";
+  const borders = el.offsetHeight - el.clientHeight;
+  if (el.scrollHeight > el.clientHeight) el.style.height = `${Math.min(el.scrollHeight + borders, 160)}px`;
+}
+
 const randomId = () => Math.random().toString(36).slice(2, 10);
 const storeKey = (agentId: string) => `am-chat-session-${agentId}`;
 function loadSession(agentId: string): string | null {
@@ -72,6 +80,7 @@ export default function Chat({
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const running = agent.status === "running" || agent.status === "error";
 
   const loadSessions = useCallback(() => {
@@ -241,6 +250,12 @@ export default function Chat({
     setText("");
     setPending((p) => p.filter((x) => x.status !== "done"));
     stick.current = true;
+    // Keep the keyboard open and shrink the box back to one line.
+    const ta = textareaRef.current;
+    if (ta) {
+      ta.style.height = "";
+      ta.focus({ preventScroll: true });
+    }
     // A new conversation gets its title from the first message.
     setTimeout(loadSessions, 700);
   }
@@ -380,17 +395,23 @@ export default function Chat({
             e.target.value = "";
           }}
         />
-        <button className="btn attach" onClick={() => fileInput.current?.click()} title="Attach files" aria-label="Attach files">
+        <button
+          className="btn attach"
+          onClick={() => fileInput.current?.click()}
+          onPointerDown={(e) => e.preventDefault()}
+          title="Attach files"
+          aria-label="Attach files"
+        >
           📎
         </button>
         <textarea
+          ref={textareaRef}
           value={text}
           rows={1}
           placeholder={connected ? `Message ${agent.name}…` : "Connecting to the agent…"}
           onChange={(e) => {
             setText(e.target.value);
-            e.currentTarget.style.height = "auto";
-            e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 160)}px`;
+            fitHeight(e.currentTarget);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia("(pointer: fine)").matches) {
@@ -406,7 +427,15 @@ export default function Chat({
             }
           }}
         />
-        <button className="btn primary" onClick={send} disabled={!canSend}>
+        <button
+          className="btn primary"
+          onClick={send}
+          // Tapping Send must not take focus from the text box (on phones that
+          // closes the keyboard and makes the whole layout jump).
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          disabled={!canSend}
+        >
           {uploading ? "…" : "Send"}
         </button>
       </div>
