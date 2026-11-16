@@ -771,13 +771,13 @@ def chat_search(agent_id: str, q: str = "", svc: AgentService = Depends(service)
 
 
 @router.get("/agents/{agent_id}/chat/history", dependencies=[Depends(require_admin)])
-def chat_history(agent_id: str, session_id: str, svc: AgentService = Depends(service)):
+def chat_history(agent_id: str, session_id: str, before: str = "", limit: int = 100, svc: AgentService = Depends(service)):
     from ..services import chat
 
     _call(svc.get, agent_id)
     if not SESSION_RE.match(session_id):
         raise HTTPException(400, "Invalid session id")
-    return chat.history(agent_id, session_id)
+    return chat.history(agent_id, session_id, limit, before)
 
 
 @router.post("/agents/{agent_id}/chat/enable", response_model=AgentOut, dependencies=[Depends(require_admin)])

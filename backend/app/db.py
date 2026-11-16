@@ -38,6 +38,10 @@ def init_engine(url: str | None = None):
     from . import models  # noqa: F401  (register tables)
 
     Base.metadata.create_all(_engine)
+    # create_all adds indexes only with new tables; add newer ones to old databases.
+    for table in Base.metadata.sorted_tables:
+        for index in table.indexes:
+            index.create(_engine, checkfirst=True)
     return _engine
 
 

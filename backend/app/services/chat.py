@@ -158,15 +158,23 @@ def record(agent_id: str, session_id: str, msg_type: str, payload: dict, role: s
         db.close()
 
 
-def history(agent_id: str, session_id: str, limit: int = 500) -> list[dict]:
+HISTORY_PAGE = 100
+
+
+def history(agent_id: str, session_id: str, limit: int = HISTORY_PAGE, before: str = "") -> list[dict]:
+    """The newest `limit` messages of a conversation, oldest first; with
+    `before` (a message id), the page of older messages before it."""
     db = _db()
     try:
-        rows = db.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.agent_id == agent_id, ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.id.desc())
-            .limit(limit)
-        ).all()
+        q = select(ChatMessage).where(ChatMessage.agent_id == agent_id, ChatMessage.session_id == session_id)
+        if before:
+            anchor = db.scalars(
+                select(ChatMessage.id).where(ChatMessage.agent_id == agent_id, ChatMessage.message_id == before)
+            ).first()
+            if anchor is None:
+                return []
+            q = q.where(ChatMessage.id < anchor)
+        rows = db.scalars(q.order_by(ChatMessage.id.desc()).limit(max(1, min(limit, 500)))).all()
         return [
             {
                 "message_id": r.message_id,
@@ -184,26 +192,41 @@ def history(agent_id: str, session_id: str, limit: int = 500) -> list[dict]:
 
 def sessions(agent_id: str, prefix: str = "") -> list[dict]:
     """Conversations of an agent, newest first, titled by the name the user gave
-    them or else their first user message."""
+    them or else their first user message. Aggregated in SQL: long histories
+    stay fast."""
+    from sqlalchemy import func
+
     db = _db()
     try:
-        rows = db.scalars(
-            select(ChatMessage).where(ChatMessage.agent_id == agent_id).order_by(ChatMessage.id)
+        scope = [ChatMessage.agent_id == agent_id]
+        if prefix:
+            scope.append(ChatMessage.session_id.startswith(prefix, autoescape=True))
+        stats = db.execute(
+            select(ChatMessage.session_id, func.count(), func.max(ChatMessage.id))
+            .where(*scope)
+            .group_by(ChatMessage.session_id)
         ).all()
+        first_user = db.execute(
+            select(ChatMessage.session_id, func.min(ChatMessage.id))
+            .where(*scope, ChatMessage.role == "user", ChatMessage.content != "")
+            .group_by(ChatMessage.session_id)
+        ).all()
+        ids = [i for _, i in first_user] + [i for _, _, i in stats]
+        rows = {r.id: r for r in db.scalars(select(ChatMessage).where(ChatMessage.id.in_(ids)))} if ids else {}
         names = {m.session_id: m.title for m in db.scalars(select(ChatSessionMeta).where(ChatSessionMeta.agent_id == agent_id))}
-        out: dict[str, dict] = {}
-        for r in rows:
-            if not r.session_id.startswith(prefix):
-                continue
-            s = out.setdefault(r.session_id, {"session_id": r.session_id, "title": "", "updated_at": "", "messages": 0, "renamed": False})
-            s["messages"] += 1
-            s["updated_at"] = r.created_at.isoformat()
-            if not s["title"] and r.role == "user" and r.content.strip():
-                s["title"] = r.content.strip().splitlines()[0][:60]
-        for sid, s in out.items():
-            if names.get(sid):
-                s["title"], s["renamed"] = names[sid], True
-        return sorted(out.values(), key=lambda s: s["updated_at"], reverse=True)
+        firsts = dict(first_user)
+        out = []
+        for sid, count, last_id in stats:
+            first = rows.get(firsts.get(sid))
+            title = first.content.strip().splitlines()[0][:60] if first and first.content.strip() else ""
+            out.append({
+                "session_id": sid,
+                "title": names.get(sid) or title,
+                "updated_at": rows[last_id].created_at.isoformat() if last_id in rows else "",
+                "messages": count,
+                "renamed": bool(names.get(sid)),
+            })  # fmt: skip
+        return sorted(out, key=lambda s: s["updated_at"], reverse=True)
     finally:
         db.close()
 

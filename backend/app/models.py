@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -110,7 +110,11 @@ class ChatMessage(Base):
     the browser is away are kept)."""
 
     __tablename__ = "chat_messages"
-    __table_args__ = (UniqueConstraint("agent_id", "message_id", name="uq_chat_agent_msg"),)
+    __table_args__ = (
+        UniqueConstraint("agent_id", "message_id", name="uq_chat_agent_msg"),
+        # Opening a conversation reads its newest messages.
+        Index("ix_chat_agent_session_id", "agent_id", "session_id", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     agent_id: Mapped[str] = mapped_column(String(36), index=True)

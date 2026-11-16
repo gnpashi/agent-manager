@@ -14,6 +14,17 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
   return registration;
 }
 
+// The service worker tells an open page that a notification was tapped.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const data = e.data as { type?: string; url?: string } | null;
+    if (data?.type !== "am-open" || !data.url) return;
+    const target = new URL(data.url, location.href);
+    if (target.pathname.replace(/\/$/, "") !== location.pathname.replace(/\/$/, "")) location.assign(target.href);
+    else window.dispatchEvent(new CustomEvent("am:open-session", { detail: target.href }));
+  });
+}
+
 export const isStandalone = () =>
   window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
 export const isIOS = () =>

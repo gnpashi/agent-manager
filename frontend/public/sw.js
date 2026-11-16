@@ -31,8 +31,10 @@ self.addEventListener("notificationclick", (event) => {
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const w of wins) {
         if (!w.url.startsWith(self.registration.scope)) continue;
-        await w.focus();
-        if (w.url !== url && "navigate" in w) await w.navigate(url).catch(() => {});
+        await w.focus().catch(() => {});
+        // The page opens the conversation itself (navigate() isn't reliable
+        // on every phone, and a message keeps the page's state).
+        w.postMessage({ type: "am-open", url });
         return;
       }
       await self.clients.openWindow(url);

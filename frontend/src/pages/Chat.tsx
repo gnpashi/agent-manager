@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Agent, BASE, ChatAttachment, ChatMessage, ChatSearchHit, ChatSession, Uploaded, api, fmtBytes } from "../api";
 import { ErrorBox } from "../components";
 import { Icon } from "../icons";
@@ -70,6 +70,18 @@ function saveOutbox(agentId: string, sid: string, q: Queued[]) {
 // Any image in the chat opens full screen.
 const openImage = (src: string, name: string, href: string) =>
   window.dispatchEvent(new CustomEvent("am:image", { detail: { src, name, href } }));
+
+const PAGE = 100; // messages per history page (the server's page size)
+
+/** Put a fresh page of the newest messages into the list: messages loaded
+ *  earlier (older pages) stay, local ones not yet on the server stay at the end. */
+function mergeLatest(list: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const ids = new Set(page.map((m) => m.message_id));
+  const firstIdx = list.findIndex((m) => ids.has(m.message_id));
+  const older = firstIdx === -1 ? [] : list.slice(0, firstIdx).filter((m) => !ids.has(m.message_id));
+  const local = list.filter((m) => (m.pending || m.queued) && !ids.has(m.message_id));
+  return [...older, ...page, ...local];
+}
 
 const newMessageId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
@@ -167,7 +179,26 @@ export default function Chat({
   const [atBottom, setAtBottom] = useState(true);
   const [unseen, setUnseen] = useState(false);
   const seenCount = useRef(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const restoreScroll = useRef<{ height: number; top: number } | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
   const [lightbox, setLightbox] = useState<{ src: string; name: string; href: string } | null>(null);
+  // A notification was tapped while this page was already open: show its
+  // conversation, with what arrived meanwhile.
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const sid = new URL((e as CustomEvent<string>).detail, location.href).searchParams.get("session");
+      if (!sid || !/^[A-Za-z0-9_-]{1,64}$/.test(sid) || !(sid === defaultSession || sid.startsWith(sessionPrefix))) return;
+      stick.current = true;
+      setSessionId((cur) => {
+        if (cur === sid) refreshRef.current();
+        return sid;
+      });
+    };
+    window.addEventListener("am:open-session", onOpen);
+    return () => window.removeEventListener("am:open-session", onOpen);
+  }, [defaultSession, sessionPrefix]);
   useEffect(() => {
     const onImage = (e: Event) => setLightbox((e as CustomEvent).detail);
     window.addEventListener("am:image", onImage);
@@ -189,18 +220,38 @@ export default function Chat({
     let retry: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     setMessages([]);
+    setHasMore(false);
     setTyping(false);
     setWorking(false);
     stick.current = true;
+    // Only the newest page; older messages load when you scroll up.
     api
       .chatHistory(agent.id, sessionId)
       .then((h) => {
         if (cancelled) return;
+        setHasMore(h.length >= PAGE);
         // Messages still waiting to be sent (written offline) stay visible.
         const queued = loadOutbox(agent.id, sessionId).filter((q) => !h.some((m) => m.message_id === q.id));
         setMessages([...h, ...queued.map((q) => ({ ...q.message, pending: true, queued: true }))]);
       })
       .catch((e) => !cancelled && setError(e.message));
+    // What arrived while this page was asleep (phone locked, app in the
+    // background: the connection was closed) is fetched again.
+    const refreshLatest = () =>
+      api
+        .chatHistory(agent.id, sessionId)
+        .then((h) => {
+          if (cancelled) return;
+          setMessages((list) => {
+            // More than a page arrived meanwhile: the rest loads when scrolling up.
+            if (h.length && !list.some((m) => m.message_id === h[0].message_id)) setHasMore(h.length >= PAGE);
+            return mergeLatest(list, h);
+          });
+        })
+        .catch(() => {});
+    refreshRef.current = refreshLatest;
+    let connectedOnce = false;
+    let hiddenAt = 0;
     // Tell the server whether this page is being looked at: it notifies the
     // phone only when nobody is watching the conversation.
     const sendVisibility = () => {
@@ -248,6 +299,8 @@ export default function Chat({
             if (p.connected) {
               attempt = 0;
               setWorking(Boolean(p.working));
+              if (connectedOnce) refreshLatest();
+              connectedOnce = true;
               // Send what was written while offline, in order.
               const queue = loadOutbox(agent.id, sessionId);
               if (queue.length && ws.readyState === WebSocket.OPEN) {
@@ -333,6 +386,8 @@ export default function Chat({
     connect();
     const onVisible = () => {
       sendVisibility();
+      if (document.visibilityState === "hidden") hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > 20_000) refreshLatest();
       const ws = wsRef.current;
       if (document.visibilityState === "visible" && ws && ws.readyState > WebSocket.OPEN) {
         clearTimeout(retry);
@@ -364,9 +419,41 @@ export default function Chat({
     }
     if (stick.current && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
     // Scrolled up and something new arrived: say so on the jump button.
-    if (!stick.current && messages.length > seenCount.current && messages[messages.length - 1]?.role !== "user") setUnseen(true);
+    if (!stick.current && messages.length > seenCount.current && messages[messages.length - 1]?.role !== "user" && !loadingOlder)
+      setUnseen(true);
     seenCount.current = messages.length;
   }, [messages, typing, focusId]);
+
+  async function loadOlder() {
+    if (loadingOlder || !hasMore) return;
+    const first = messages.find((m) => !m.pending && !m.queued);
+    if (!first) return;
+    setLoadingOlder(true);
+    try {
+      const older = await api.chatHistory(agent.id, sessionId, first.message_id);
+      const el = listRef.current;
+      if (el) restoreScroll.current = { height: el.scrollHeight, top: el.scrollTop };
+      setHasMore(older.length >= PAGE);
+      setMessages((list) => {
+        const have = new Set(list.map((m) => m.message_id));
+        return [...older.filter((m) => !have.has(m.message_id)), ...list];
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  // Older messages were added on top: keep what you were looking at in place.
+  useLayoutEffect(() => {
+    const r = restoreScroll.current;
+    const el = listRef.current;
+    if (!r || !el) return;
+    restoreScroll.current = null;
+    el.scrollTop = r.top + (el.scrollHeight - r.height);
+    seenCount.current = messages.length;
+  }, [messages]);
 
   function jumpToBottom() {
     const el = listRef.current;
@@ -699,8 +786,16 @@ export default function Chat({
           stick.current = near;
           if (near !== atBottom) setAtBottom(near);
           if (near && unseen) setUnseen(false);
+          if (el.scrollTop < 150 && hasMore && !loadingOlder) void loadOlder();
         }}
       >
+        {hasMore && (
+          <div className="load-older">
+            <button className="btn sm ghost" onClick={loadOlder} disabled={loadingOlder}>
+              {loadingOlder ? "Loading…" : "Load earlier messages"}
+            </button>
+          </div>
+        )}
         {messages.length === 0 && (
           <div className="chat-empty muted">
             Say hello to <strong>{agent.name}</strong>. Use <Icon name="plus" size={15} className="icon inline" /> to attach files or record a voice message. You can
@@ -879,7 +974,7 @@ function groupTurns(messages: ChatMessage[], typing: boolean, serverWorking = fa
   return { items, awaiting };
 }
 
-function Steps({ steps }: { steps: ChatMessage[] }) {
+const Steps = memo(function Steps({ steps }: { steps: ChatMessage[] }) {
   const tools = steps.filter((s) => s.kind === "tool_calls").length;
   const label = [steps.some((s) => s.kind === "thought") && "thinking", tools && `${tools} tool call${tools > 1 ? "s" : ""}`]
     .filter(Boolean)
@@ -907,11 +1002,12 @@ function Steps({ steps }: { steps: ChatMessage[] }) {
       </details>
     </div>
   );
-}
+});
 
 type MessageActions = { resend: (m: ChatMessage) => void; edit: (m: ChatMessage) => void };
 
-function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
+// Memoized: a new message re-renders only itself, not the whole conversation.
+const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
   const html = useMemo(() => (m.role === "agent" && m.content ? renderMarkdown(m.content) : ""), [m.role, m.content]);
   if (m.role === "system") return <div className="msg-system">{m.content}</div>;
   if (m.kind === "thought" || m.kind === "tool_calls") {
@@ -982,7 +1078,7 @@ function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
       </div>
     </div>
   );
-}
+});
 
 // Agent markdown with a Copy button on every code block.
 function Markdown({ html }: { html: string }) {

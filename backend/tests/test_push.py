@@ -261,3 +261,34 @@ def test_turn_end_notifies_only_when_nobody_is_watching(monkeypatch):
         assert calls == []
 
     asyncio.run(run())
+
+
+def test_long_conversations_load_in_pages_and_list_fast():
+    import time as _t
+
+    from app.db import session_factory
+    from app.models import ChatMessage
+
+    db = session_factory()()
+    for i in range(3000):
+        sid = "web-long" if i < 2500 else f"web-{i % 5}"
+        db.add(ChatMessage(agent_id="agent-long", session_id=sid, message_id=f"L{i}", role="user" if i % 2 == 0 else "agent",
+                           content=f"message {i}"))  # fmt: skip
+    db.commit()
+    db.close()
+    try:
+        page = chat.history("agent-long", "web-long")
+        assert len(page) == 100 and page[0]["content"] == "message 2400" and page[-1]["content"] == "message 2499"
+        older = chat.history("agent-long", "web-long", before=page[0]["message_id"])
+        assert older[0]["content"] == "message 2300" and older[-1]["content"] == "message 2399"
+        assert chat.history("agent-long", "web-long", before="L0") == []
+        assert chat.history("agent-long", "web-long", before="nope") == []
+
+        t0 = _t.monotonic()
+        s = chat.sessions("agent-long")
+        assert _t.monotonic() - t0 < 0.5
+        long = next(x for x in s if x["session_id"] == "web-long")
+        assert long["messages"] == 2500 and long["title"] == "message 0"
+        assert len(s) == 6 and s[0]["session_id"] != "web-long"  # newest first
+    finally:
+        chat.delete_agent_chat("agent-long")

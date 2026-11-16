@@ -171,8 +171,11 @@ export const api = {
   balance: (id: string, refresh = false) =>
     request<Balance>("GET", `/agents/${id}/balance${refresh ? "?refresh=1" : ""}`),
   chatSessions: (id: string) => request<ChatSession[]>("GET", `/agents/${id}/chat/sessions`),
-  chatHistory: (id: string, session: string) =>
-    request<ChatMessage[]>("GET", `/agents/${id}/chat/history?session_id=${encodeURIComponent(session)}`),
+  chatHistory: (id: string, session: string, before = "") =>
+    request<ChatMessage[]>(
+      "GET",
+      `/agents/${id}/chat/history?session_id=${encodeURIComponent(session)}${before ? `&before=${encodeURIComponent(before)}` : ""}`,
+    ),
   enableChat: (id: string) => request<Agent>("POST", `/agents/${id}/chat/enable`),
   renameChat: (id: string, session: string, title: string) =>
     request<void>("PATCH", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`, { title }),

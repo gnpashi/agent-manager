@@ -209,11 +209,11 @@ def _own_session(user: User, session_id: str) -> None:
 
 
 @router.get("/agents/{agent_id}/chat/history")
-def chat_history(agent_id: str, session_id: str, user: User = Depends(owned_agent)):
+def chat_history(agent_id: str, session_id: str, before: str = "", limit: int = 100, user: User = Depends(owned_agent)):
     from ..services import chat
 
     _own_session(user, session_id)
-    return chat.history(agent_id, session_id)
+    return chat.history(agent_id, session_id, limit, before)
 
 
 @router.patch("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204)
