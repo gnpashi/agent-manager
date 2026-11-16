@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import crypto
-from ..models import Agent, AgentSecret, AgentStatus, Event, PublishedSite
+from ..models import Agent, AgentSecret, AgentStatus, AppSetting, Event, PublishedSite
 from ..settings import get_settings
 from .docker_service import PICOCLAW_HOME, DockerService
 from . import openrouter
@@ -97,8 +97,15 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
         pico_token=_secret(agent, "pico_token"),
         mcp_url=get_settings().agent_mcp_url if _secret(agent, "mcp_token") else "",
         mcp_token=_secret(agent, "mcp_token"),
+        max_tool_iterations=get_settings().agent_max_tool_iterations,
     )
     return {"config.json": render_config(cfg), ".security.yml": SECURITY_YML}
+
+
+def config_rev() -> str:
+    """Changes when the manager writes agent configs differently, so existing
+    agents are brought up to date once (see AgentService.bring_up_to_date)."""
+    return f"2;iter={get_settings().agent_max_tool_iterations}"
 
 
 def parse_docker_time(value: str) -> datetime | None:
@@ -422,6 +429,16 @@ class AgentService:
             self._set_error(agent, f"Provisioning failed: {e}")
             self.db.commit()
 
+    def _write_config(self, agent: Agent, cid: str) -> None:
+        self.docker.write_files(cid, _config_files(agent))
+        key = f"config_rev:{agent.id}"
+        row = self.db.get(AppSetting, key)
+        if row is None:
+            self.db.add(AppSetting(key=key, value=config_rev()))
+        else:
+            row.value = config_rev()
+        self.db.commit()
+
     def _create_and_start(self, agent: Agent, image: str, seed_files: dict[str, bytes] | None = None) -> None:
         """Create the agent container from `image` on its existing volume, write config, start."""
         agent.container_id = self.docker.create_agent_container(
@@ -434,7 +451,7 @@ class AgentService:
         )
         agent.image = image
         self.db.commit()
-        self.docker.write_files(agent.container_id, _config_files(agent))
+        self._write_config(agent, agent.container_id)
         if seed_files:
             self.docker.write_files(agent.container_id, seed_files)
         self.docker.start(agent.container_id)
@@ -550,7 +567,7 @@ class AgentService:
         self.db.commit()
 
         was_stopped = agent.status == AgentStatus.STOPPED
-        self.docker.write_files(cid, _config_files(agent))
+        self._write_config(agent, cid)
         if was_stopped:
             return agent
         self.docker.restart(cid)
@@ -643,6 +660,29 @@ Maintained by Agent Manager. Do not edit.
         content = self._time_skill()
         if self.docker.read_file(agent.container_id, f"{PICOCLAW_HOME}/{self.TIME_SKILL}") != content:
             self.docker.write_files(agent.container_id, {self.TIME_SKILL: content})
+
+    def bring_up_to_date(self) -> list[str]:
+        """At manager start: agents whose config was written by an older
+        manager (config_rev) get the new config and a restart; agents on
+        another time zone are recreated. Returns the names of changed agents."""
+        changed = set(self.apply_timezone())
+        for agent in self.all():
+            if not agent.container_id or agent.status in (AgentStatus.CREATING, AgentStatus.DELETING, AgentStatus.STARTING):
+                continue
+            row = self.db.get(AppSetting, f"config_rev:{agent.id}")
+            if row is not None and row.value == config_rev():
+                continue
+            log.info("updating the config of %s", agent.name)
+            try:
+                self._write_config(agent, agent.container_id)
+            except Exception:  # noqa: BLE001 - container gone; the reconciler deals with it
+                log.exception("could not update the config of %s", agent.name)
+                continue
+            if agent.status != AgentStatus.STOPPED:
+                self.docker.restart(agent.container_id)
+                self._await_health(agent, "config_updated", alert=False)
+            changed.add(agent.name)
+        return sorted(changed)
 
     def apply_timezone(self) -> list[str]:
         """Containers created with another time zone (TZ is fixed when a
@@ -770,7 +810,7 @@ Maintained by Agent Manager. Do not edit.
             agent.secrets = [s for s in agent.secrets if s.kind != "mcp_token"]
         _event(self.db, agent, "self_publish", "on" if enabled else "off")
         self.db.commit()
-        self.docker.write_files(cid, _config_files(agent))
+        self._write_config(agent, cid)
         self.ensure_website_skill(agent)
         if agent.status != AgentStatus.STOPPED:
             self.docker.restart(cid)
@@ -873,7 +913,7 @@ Maintained by Agent Manager. Do not edit.
             _event(self.db, agent, "chat_enabled")
             self.db.commit()
         self.docker.connect_chat(cid)
-        self.docker.write_files(cid, _config_files(agent))
+        self._write_config(agent, cid)
         if agent.status != AgentStatus.STOPPED:
             self.docker.restart(cid)
             self._await_health(agent, "restarted")

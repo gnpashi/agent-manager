@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     # The agents' clock (the time they see, reminders, scheduled tasks). A
     # region name, so summer/winter time switch by themselves.
     agent_timezone: str = "Asia/Jerusalem"
+    # Most tool calls an agent may make while answering one message.
+    agent_max_tool_iterations: int = 200
 
     # Telegram bot token validation via getMe
     telegram_api_base: str = "https://api.telegram.org"

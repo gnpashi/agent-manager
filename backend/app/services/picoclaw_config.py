@@ -38,6 +38,7 @@ class AgentConfigInput:
     pico_token: str = ""  # enables the built-in "pico" WebSocket channel used by the web chat
     mcp_url: str = ""  # Agent Manager's MCP server (publish_website tool); "" = off
     mcp_token: str = ""
+    max_tool_iterations: int = 200
     extra_tools: dict = field(default_factory=dict)
 
 
@@ -111,6 +112,7 @@ def build_config(cfg: AgentConfigInput) -> dict:
                 "workspace": "~/.picoclaw/workspace",
                 "restrict_to_workspace": True,
                 "model_name": MODEL_ALIAS,
+                "max_tool_iterations": cfg.max_tool_iterations,
             }
         },
         "model_list": [model_entry],

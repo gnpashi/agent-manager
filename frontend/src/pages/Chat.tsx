@@ -703,8 +703,8 @@ export default function Chat({
       >
         {messages.length === 0 && (
           <div className="chat-empty muted">
-            Say hello to <strong>{agent.name}</strong>. You can attach files with <Icon name="attach" size={15} className="icon inline" />, by dragging them here, or by pasting
-            an image.
+            Say hello to <strong>{agent.name}</strong>. Use <Icon name="plus" size={15} className="icon inline" /> to attach files or record a voice message. You can
+            also drag files here or paste an image.
           </div>
         )}
         {items.map((it) =>
@@ -793,15 +793,10 @@ export default function Chat({
             e.target.value = "";
           }}
         />
-        <button
-          className="btn attach"
-          onClick={() => fileInput.current?.click()}
-          onPointerDown={(e) => e.preventDefault()}
-          title="Attach files"
-          aria-label="Attach files"
-        >
-          <Icon name="attach" />
-        </button>
+        <PlusMenu
+          onFile={() => fileInput.current?.click()}
+          onVoice={voiceOn ? startRecording : undefined}
+        />
         <textarea
           ref={textareaRef}
           value={text}
@@ -831,23 +826,17 @@ export default function Chat({
             }
           }}
         />
-        {voiceOn && !text.trim() && ready.length === 0 && !uploading ? (
-          <button className="btn primary mic" onClick={startRecording} title="Record a voice message" aria-label="Record a voice message">
-            <Icon name="mic" />
-          </button>
-        ) : (
-          <button
-            className="btn primary"
-            onClick={send}
-            // Tapping Send must not take focus from the text box (on phones that
-            // closes the keyboard and makes the whole layout jump).
-            onPointerDown={(e) => e.preventDefault()}
-            onMouseDown={(e) => e.preventDefault()}
-            disabled={!canSend}
-          >
-            {uploading ? "…" : "Send"}
-          </button>
-        )}
+        <button
+          className="btn primary"
+          onClick={send}
+          // Tapping Send must not take focus from the text box (on phones that
+          // closes the keyboard and makes the whole layout jump).
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          disabled={!canSend}
+        >
+          {uploading ? "…" : "Send"}
+        </button>
       </div>
       )}
       <ErrorBox error={error} />
@@ -1390,6 +1379,53 @@ function Lightbox({ src, name, href, onClose }: { src: string; name: string; hre
           }}
         />
       </div>
+    </div>
+  );
+}
+
+// "+" next to the text box: a small menu to attach files or record a voice
+// message. Without voice messages it opens the file picker directly.
+function PlusMenu({ onFile, onVoice }: { onFile: () => void; onVoice?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", away);
+    window.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  const pick = (f: () => void) => {
+    setOpen(false);
+    f();
+  };
+  return (
+    <div className="plus-menu" ref={ref}>
+      <button
+        className={`btn plus ${open ? "open" : ""}`}
+        onClick={() => (onVoice ? setOpen((o) => !o) : onFile())}
+        onPointerDown={(e) => e.preventDefault()}
+        title={onVoice ? "Attach a file or record a voice message" : "Attach files"}
+        aria-label={onVoice ? "Attach a file or record a voice message" : "Attach files"}
+        aria-haspopup={onVoice ? "menu" : undefined}
+        aria-expanded={onVoice ? open : undefined}
+      >
+        <Icon name="plus" />
+      </button>
+      {open && onVoice && (
+        <div className="plus-pop" role="menu">
+          <button role="menuitem" onClick={() => pick(onVoice)}>
+            <Icon name="mic" /> Voice message
+          </button>
+          <button role="menuitem" onClick={() => pick(onFile)}>
+            <Icon name="attach" /> Attach file
+          </button>
+        </div>
+      )}
     </div>
   );
 }

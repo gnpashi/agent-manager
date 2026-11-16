@@ -549,6 +549,21 @@ def test_real_docker_time_zone(token, monkeypatch):
         assert d.read_file(agent.container_id, "/root/.picoclaw/workspace/marker.txt") == b"keep me"
         assert "Europe/London" in d.read_file(agent.container_id, "/root/.picoclaw/workspace/skills/local-time/SKILL.md").decode()
 
+        # An agent set up by an older manager (no config_rev): new config + restart, once.
+        from app.models import AppSetting
+
+        cfg = json.loads(d.read_file(agent.container_id, "/root/.picoclaw/config.json"))
+        assert cfg["agents"]["defaults"]["max_tool_iterations"] == 200
+        db.delete(db.get(AppSetting, f"config_rev:{agent.id}"))
+        db.commit()
+        monkeypatch.setattr(get_settings(), "agent_max_tool_iterations", 150)
+        assert svc.bring_up_to_date() == ["it-tz"]
+        assert agent.status == "running"
+        cfg = json.loads(d.read_file(agent.container_id, "/root/.picoclaw/config.json"))
+        assert cfg["agents"]["defaults"]["max_tool_iterations"] == 150
+        assert svc.bring_up_to_date() == []  # done once
+        monkeypatch.setattr(get_settings(), "agent_max_tool_iterations", 200)
+
         svc.stop(agent.id)
         monkeypatch.setattr(get_settings(), "agent_timezone", "Asia/Jerusalem")
         assert svc.apply_timezone() == ["it-tz"]

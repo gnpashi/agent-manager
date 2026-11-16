@@ -129,3 +129,9 @@ def test_times_leave_the_api_in_utc():
     stamp = chat.history("agent-tz", "web")[0]["created_at"]
     assert stamp.endswith("+00:00"), stamp
     chat.delete_agent_chat("agent-tz")
+
+
+def test_config_sets_max_tool_iterations():
+    cfg = AgentConfigInput(provider="deepseek", model="deepseek-chat", api_key="k", telegram_token="", allow_from=[],
+                           pico_token="p", max_tool_iterations=200)  # fmt: skip
+    assert build_config(cfg)["agents"]["defaults"]["max_tool_iterations"] == 200
