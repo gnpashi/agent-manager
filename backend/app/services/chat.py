@@ -368,7 +368,9 @@ class ChatHub:
             self._reaper = asyncio.create_task(self._reap())
         await self._ensure_upstream(s)
         if s.upstream is not None:  # on failure _ensure_upstream already told the browser why
-            await self._send(ws, {"type": "status", "payload": {"connected": True, "typing": s.typing}})
+            # "working": the agent hasn't finished answering the last message, so a
+            # reloaded page keeps showing the dots even between typing signals.
+            await self._send(ws, {"type": "status", "payload": {"connected": True, "typing": s.typing, "working": s.turn_open}})
         return s
 
     def leave(self, s: _Session, ws) -> None:
@@ -557,7 +559,7 @@ class ChatHub:
             await asyncio.sleep(delay)
             await self._ensure_upstream(s)
             if s.upstream is not None:
-                await self._broadcast(s, {"type": "status", "payload": {"connected": True, "typing": False}})
+                await self._broadcast(s, {"type": "status", "payload": {"connected": True, "typing": False, "working": s.turn_open}})
                 return
             delay = min(delay * 1.5, 15.0)
 
@@ -601,6 +603,7 @@ class ChatHub:
         if s.typing or not s.turn_open or not s.answer:
             return
         s.turn_open = False
+        await self._broadcast(s, {"type": "turn", "payload": {"working": False}})
         if self._on_answer and not s.watched():
             try:
                 await asyncio.to_thread(self._on_answer, s.agent_id, s.session_id, s.answer)

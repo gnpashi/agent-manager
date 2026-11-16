@@ -116,6 +116,8 @@ export default function Chat({
   const [connected, setConnected] = useState(false);
   const [reason, setReason] = useState("");
   const [typing, setTyping] = useState(false);
+  // The server says the agent hasn't finished the last message (survives reloads).
+  const [working, setWorking] = useState(false);
   const [text, setText] = useState("");
   const [pending, setPending] = useState<Pending[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -151,6 +153,7 @@ export default function Chat({
     let attempt = 0;
     setMessages([]);
     setTyping(false);
+    setWorking(false);
     stick.current = true;
     api
       .chatHistory(agent.id, sessionId)
@@ -199,7 +202,13 @@ export default function Chat({
             setConnected(Boolean(p.connected));
             setReason(String(p.reason ?? ""));
             setTyping(Boolean(p.typing));
-            if (p.connected) attempt = 0;
+            if (p.connected) {
+              attempt = 0;
+              setWorking(Boolean(p.working));
+            }
+            break;
+          case "turn":
+            setWorking(Boolean(p.working));
             break;
           case "typing.start":
             setTyping(true);
@@ -327,7 +336,7 @@ export default function Chat({
 
   // While the agent works: only the dots. Its thinking and tool steps are folded
   // into a collapsed "Show steps" above the answer once the turn is done.
-  const { items, awaiting } = useMemo(() => groupTurns(messages, typing), [messages, typing]);
+  const { items, awaiting } = useMemo(() => groupTurns(messages, typing, working), [messages, typing, working]);
 
   const uploading = pending.some((p) => p.status === "uploading");
   const ready = pending.filter((p) => p.status === "done");
@@ -714,13 +723,13 @@ const isPlaceholder = (m: ChatMessage) =>
   m.role === "agent" && (m.kind === "placeholder" || ((m.content === "…" || m.content === "") && !m.attachments?.length));
 const AWAIT_LIMIT_MS = 10 * 60 * 1000; // stop showing dots for a reply that never came
 
-function groupTurns(messages: ChatMessage[], typing: boolean): { items: Item[]; awaiting: boolean } {
+function groupTurns(messages: ChatMessage[], typing: boolean, serverWorking = false): { items: Item[]; awaiting: boolean } {
   const lastUser = messages.map((m) => m.role).lastIndexOf("user");
   const after = lastUser === -1 ? [] : messages.slice(lastUser + 1);
   const answered = after.some((m) => m.role !== "user" && !isStep(m) && !isPlaceholder(m));
   const u = lastUser === -1 ? null : messages[lastUser];
   const recent = u ? u.pending || !u.created_at || Date.now() - new Date(u.created_at).getTime() < AWAIT_LIMIT_MS : false;
-  const awaiting = Boolean(u) && !answered && recent;
+  const awaiting = Boolean(u) && !answered && (recent || serverWorking);
   const working = typing || awaiting;
 
   const items: Item[] = [];

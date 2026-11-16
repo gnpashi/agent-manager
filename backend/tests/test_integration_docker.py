@@ -300,7 +300,7 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
             hub = chat_mod.ChatHub(resolve, DockerService, on_answer=lambda *a: answered.append(a))
             b = Browser()
             s = await hub.join(agent.id, "s1", b)
-            assert b.got[0] == {"type": "status", "payload": {"connected": True, "typing": False}}
+            assert b.got[0] == {"type": "status", "payload": {"connected": True, "typing": False, "working": False}}
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u1", "payload": {
                 "content": "hello", "files": [up_txt, up_png, {"path": "../config.json"}]}}))  # fmt: skip
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u2", "payload": {"content": "please send me a file"}}))
@@ -313,7 +313,7 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
             n = len(b.got)
             await asyncio.to_thread(svc.restart, agent.id)
             for _ in range(100):
-                if any(m == {"type": "status", "payload": {"connected": True, "typing": False}} for m in b.got[n:]):
+                if any(m["type"] == "status" and m["payload"].get("connected") for m in b.got[n:]):
                     break
                 await asyncio.sleep(0.2)
             else:
@@ -337,6 +337,19 @@ def test_real_docker_web_chat_without_telegram(tmp_path, monkeypatch):
                 await asyncio.sleep(0.1)
             else:
                 raise AssertionError("no reply to the voice message")
+            # A page reloaded while the agent works still knows it's working.
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u6", "payload": {"content": "think again"}}))
+            await asyncio.sleep(0.5)
+            reloaded = Browser()
+            await hub.join(agent.id, "s1", reloaded)
+            assert reloaded.got[0]["payload"]["working"] is True, reloaded.got
+            for _ in range(80):
+                if any(m["type"] == "turn" and m["payload"] == {"working": False} for m in reloaded.got):
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError(f"turn never finished: {reloaded.got}")
+            hub.leave(s, reloaded)
             # The phone is locked while it thinks: notified once the answer is in.
             await hub.from_browser(s, json.dumps({"type": "visibility", "payload": {"visible": False}}), b)
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "u4", "payload": {"content": "think hard"}}))

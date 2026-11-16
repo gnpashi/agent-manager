@@ -117,3 +117,15 @@ def test_time_skill_follows_israel_summer_and_winter_time():
     assert "description: Your clock and the user's: Israel (Jerusalem) time, Asia/Jerusalem, now UTC+02:00 — winter time" in winter
     assert "now UTC+03:00 — summer time (daylight saving)" in summer
     assert winter.startswith("---\nname: local-time\n")
+
+
+def test_times_leave_the_api_in_utc():
+    """SQLite drops the zone; without it browsers read UTC as local time."""
+    from app.db import init_engine
+    from app.services import chat
+
+    init_engine()
+    chat.record("agent-tz", "web", "message.create", {"message_id": "tz1", "content": "hi"}, "user")
+    stamp = chat.history("agent-tz", "web")[0]["created_at"]
+    assert stamp.endswith("+00:00"), stamp
+    chat.delete_agent_chat("agent-tz")
