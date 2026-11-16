@@ -240,7 +240,7 @@ export const api = {
   netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
   saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),
   users: () => request<import("./pages/UsersPage").PortalUser[]>("GET", "/users"),
-  updateUser: (id: string, body: { status?: string; agent_id?: string; name?: string }) =>
+  updateUser: (id: string, body: { status?: string; agent_ids?: string[]; name?: string }) =>
     request("PATCH", `/users/${id}`, body),
   setUserPassword: (id: string, password: string) => request("PUT", `/users/${id}/password`, { password }),
   deleteUser: (id: string) => request<void>("DELETE", `/users/${id}`),

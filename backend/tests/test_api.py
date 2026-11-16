@@ -261,6 +261,44 @@ def test_base_path(fake, tmp_path, monkeypatch):
         assert c.get("/api/me").json() == {"user": "admin"}
 
 
+
+# The admin has no access to agents' content (persona, files, site); tests
+# that need it go through the service layer.
+def _svc_call(fn, *args):
+    from app.db import session_factory
+    from app.services.agent_service import AgentService
+
+    db = session_factory()()
+    try:
+        return getattr(AgentService(db, routes.docker_service()), fn)(*args)
+    finally:
+        db.close()
+
+
+def _persona(aid):
+    return {f["name"]: f for f in _svc_call("read_persona", aid)}
+
+
+def _put_persona(aid, name, content):
+    return _svc_call("write_persona", aid, name, content)
+
+
+class _Resp:
+    def __init__(self, status_code, data):
+        self.status_code, self._data = status_code, data
+
+    def json(self):
+        return self._data
+
+
+def _publish(aid):
+    from app.services.agent_service import AgentError
+
+    try:
+        return _Resp(200, _svc_call("publish_site", aid))
+    except AgentError as e:
+        return _Resp(e.status_code, {"detail": str(e)})
+
 def _create(authed, token, name="bot-one"):
     r = authed.post("/api/agents", json=_body(token, name=name), headers=H)
     assert r.status_code == 202, r.text
@@ -268,36 +306,69 @@ def _create(authed, token, name="bot-one"):
 
 
 def test_persona_read_write(authed, fake, token):
+    from app.services.agent_service import AgentError
+
     aid = _create(authed, token)
-    files = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    files = _persona(aid)
     assert set(files) == {"AGENT.md", "SOUL.md", "USER.md", "HEARTBEAT.md", "memory/MEMORY.md"}
     assert files["SOUL.md"]["exists"] and files["SOUL.md"]["content"] == "default soul"
     assert not files["AGENT.md"]["exists"]
-
-    r = authed.put(f"/api/agents/{aid}/persona/AGENT.md", json={"content": "You are a support bot.\r\n"}, headers=H)
-    assert r.status_code == 200
-    r = authed.put(f"/api/agents/{aid}/persona/memory/MEMORY.md", json={"content": "likes tea"}, headers=H)
-    assert r.status_code == 200
-    files = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    _put_persona(aid, "AGENT.md", "You are a support bot.\r\n")
+    _put_persona(aid, "memory/MEMORY.md", "likes tea")
+    files = _persona(aid)
     assert files["AGENT.md"]["content"] == "You are a support bot.\n"
     assert files["memory/MEMORY.md"]["content"] == "likes tea"
-    # Only whitelisted files, no path tricks.
-    assert authed.put(f"/api/agents/{aid}/persona/config.json", json={"content": "x"}, headers=H).status_code == 404
-    assert authed.put(f"/api/agents/{aid}/persona/../config.json", json={"content": "x"}, headers=H).status_code in (404, 405)
-    big = "x" * (300 * 1024)
-    assert authed.put(f"/api/agents/{aid}/persona/SOUL.md", json={"content": big}, headers=H).status_code == 413
+    # Only whitelisted files, no path tricks, size limit.
+    for name, content, code in [("config.json", "x", 404), ("../config.json", "x", 404), ("SOUL.md", "x" * (300 * 1024), 413)]:
+        with pytest.raises(AgentError) as e:
+            _put_persona(aid, name, content)
+        assert e.value.status_code == code
+
+
+def test_admin_has_no_access_to_agents_content(authed, fake, token):
+    """The admin sees technical information only: no chat, files, persona,
+    website files, reminders or data export, in the API too."""
+    aid = _create(authed, token)
+    for method, path in [
+        ("GET", f"/api/agents/{aid}/persona"),
+        ("PUT", f"/api/agents/{aid}/persona/AGENT.md"),
+        ("GET", f"/api/agents/{aid}/files"),
+        ("GET", f"/api/agents/{aid}/files/download?path=AGENT.md"),
+        ("POST", f"/api/agents/{aid}/files/upload?filename=x.txt"),
+        ("DELETE", f"/api/agents/{aid}/files?path=AGENT.md"),
+        ("GET", f"/api/agents/{aid}/chat/sessions"),
+        ("GET", f"/api/agents/{aid}/chat/history?session_id=web"),
+        ("GET", f"/api/agents/{aid}/chat/search?q=hello"),
+        ("DELETE", f"/api/agents/{aid}/chat/sessions/web"),
+        ("GET", f"/api/agents/{aid}/chat/files/abcdef123456-x.txt"),
+        ("POST", f"/api/agents/{aid}/chat/voice"),
+        ("GET", f"/api/agents/{aid}/reminders"),
+        ("GET", f"/api/agents/{aid}/export"),
+        ("POST", f"/api/agents/{aid}/site/publish"),
+        ("GET", "/api/push/key"),
+    ]:
+        r = authed.request(method, path, headers=H, json={"content": "x"} if method == "PUT" else None)
+        assert r.status_code in (404, 405), (method, path, r.status_code)
+    from starlette.websockets import WebSocketDisconnect
+
+    with pytest.raises(WebSocketDisconnect):
+        with authed.websocket_connect(f"/api/agents/{aid}/chat/ws?session_id=web") as ws:
+            ws.receive_text()
+    # Technical information is still there.
+    for path in [f"/api/agents/{aid}", f"/api/agents/{aid}/logs", f"/api/agents/{aid}/stats", f"/api/agents/{aid}/site"]:
+        assert authed.get(path).status_code == 200, path
 
 
 def test_upgrade_keeps_volume(authed, fake, token):
     aid = _create(authed, token)
-    authed.put(f"/api/agents/{aid}/persona/AGENT.md", json={"content": "keep me"}, headers=H)
+    _put_persona(aid, "AGENT.md", "keep me")
     r = authed.post(f"/api/agents/{aid}/upgrade", json={"image": "ghcr.io/sipeed/picoclaw:v9.9.9"}, headers=H)
     assert r.status_code == 202
     a = authed.get(f"/api/agents/{aid}").json()
     assert a["status"] == "running" and a["image"] == "ghcr.io/sipeed/picoclaw:v9.9.9"
     assert list(fake.containers) == ["cid-bot-one-2"]  # old container replaced
     assert fake.containers["cid-bot-one-2"]["image"] == "ghcr.io/sipeed/picoclaw:v9.9.9"
-    persona = {f["name"]: f for f in authed.get(f"/api/agents/{aid}/persona").json()}
+    persona = _persona(aid)
     assert persona["AGENT.md"]["content"] == "keep me"
     assert "config.json" in fake.files["cid-bot-one-2"]
     assert any(e["action"] == "upgraded" for e in authed.get(f"/api/events?agent_id={aid}").json())
@@ -391,7 +462,7 @@ def test_backup_and_restore(authed, fake, token, token2):
         authed.delete(f"/api/backups/{b['name']}", headers=H)
     a1 = _create(authed, token, "bot-one")
     a2 = _create(authed, token2, "bot-two")
-    authed.put(f"/api/agents/{a1}/persona/AGENT.md", json={"content": "original"}, headers=H)
+    _put_persona(a1, "AGENT.md", "original")
 
     r = authed.post("/api/backups", headers=H)
     assert r.status_code == 200, r.text
@@ -403,7 +474,7 @@ def test_backup_and_restore(authed, fake, token, token2):
     assert token.encode() not in raw and b"original" not in raw  # encrypted at rest
 
     # Change one agent, delete the other, then restore everything.
-    authed.put(f"/api/agents/{a1}/persona/AGENT.md", json={"content": "changed"}, headers=H)
+    _put_persona(a1, "AGENT.md", "changed")
     authed.delete(f"/api/agents/{a2}", headers=H)
     r = authed.post(f"/api/backups/{name}/restore", json={}, headers=H)
     assert r.status_code == 200 and r.json() == {"restored": ["bot-one", "bot-two"], "errors": {}}, r.text
@@ -411,7 +482,7 @@ def test_backup_and_restore(authed, fake, token, token2):
     agents = {a["name"]: a for a in authed.get("/api/agents").json()}
     assert set(agents) == {"bot-one", "bot-two"}
     assert all(a["status"] == "running" for a in agents.values())
-    p = {f["name"]: f for f in authed.get(f"/api/agents/{agents['bot-one']['id']}/persona").json()}
+    p = _persona(agents['bot-one']['id'])
     assert p["AGENT.md"]["content"] == "original"
     cid2 = [c for c, v in fake.containers.items() if v["agent_id"] == agents["bot-two"]["id"]][0]
     assert token2 in fake.files[cid2]["config.json"].decode()  # secrets came back
@@ -466,8 +537,8 @@ T4 = "222222222:AAFourthFakeTokenForTests_abcdefghijkl"
 
 def test_duplicate_agent(authed, fake, token, token2):
     src = _create(authed, token, "bot-one")
-    authed.put(f"/api/agents/{src}/persona/AGENT.md", json={"content": "be helpful"}, headers=H)
-    authed.put(f"/api/agents/{src}/persona/memory/MEMORY.md", json={"content": "secret memory"}, headers=H)
+    _put_persona(src, "AGENT.md", "be helpful")
+    _put_persona(src, "memory/MEMORY.md", "secret memory")
 
     r = authed.post(f"/api/agents/{src}/duplicate", json={"name": "bot-copy", "telegram_token": token2}, headers=H)
     assert r.status_code == 202, r.text
@@ -476,9 +547,9 @@ def test_duplicate_agent(authed, fake, token, token2):
     assert copy["api_key_masked"] == "••••cdef"  # same LLM key reused
     copy = authed.get(f"/api/agents/{copy['id']}").json()
     assert copy["status"] == "running"
-    files = {f["name"]: f for f in authed.get(f"/api/agents/{copy['id']}/persona").json()}
-    assert files["AGENT.md"]["content"] == "be helpful"
-    assert not files["memory/MEMORY.md"]["exists"]  # memory not copied unless asked
+    files = _persona(copy["id"])
+    # The persona and memory belong to the agent's user: never copied, even if asked.
+    assert not files["AGENT.md"]["exists"] and not files["memory/MEMORY.md"]["exists"]
 
     r = authed.post(
         f"/api/agents/{src}/duplicate",
@@ -487,8 +558,7 @@ def test_duplicate_agent(authed, fake, token, token2):
     )
     c2 = r.json()
     assert c2["api_key_masked"] == "••••9999"
-    files = {f["name"]: f for f in authed.get(f"/api/agents/{c2['id']}/persona").json()}
-    assert files["memory/MEMORY.md"]["content"] == "secret memory"
+    assert not _persona(c2["id"])["memory/MEMORY.md"]["exists"]
 
     # Same bot token or name as an existing agent is refused.
     r = authed.post(f"/api/agents/{src}/duplicate", json={"name": "bot-x", "telegram_token": token}, headers=H)
@@ -503,7 +573,7 @@ def test_batch_check_and_create(authed, fake, token, token2, monkeypatch):
     names = {token: "SupportBot_1", token2: "Sales-Bot", T3: "x"}  # "x" is too short to use as a name
     monkeypatch.setattr(agent_service, "get_bot_username", lambda t: names.get(t, ""))
     tpl = _create(authed, T4, "template")
-    authed.put(f"/api/agents/{tpl}/persona/SOUL.md", json={"content": "friendly"}, headers=H)
+    _put_persona(tpl, "SOUL.md", "friendly")
 
     body = {
         "template_agent_id": tpl,
@@ -520,7 +590,7 @@ def test_batch_check_and_create(authed, fake, token, token2, monkeypatch):
     plan = r.json()
     assert plan["ok"], plan
     assert [i["name"] for i in plan["items"]] == ["supportbot-1", "sales-bot", "shop-1", "custom-name"]
-    assert plan["settings"]["model"] == "deepseek-chat" and plan["copied_files"] == ["workspace/SOUL.md"]
+    assert plan["settings"]["model"] == "deepseek-chat" and plan["copied_files"] == []  # no persona copied
     assert "_token" not in str(plan) and token not in r.text
     assert len(authed.get("/api/agents").json()) == 1  # dry run created nothing
 
@@ -530,8 +600,7 @@ def test_batch_check_and_create(authed, fake, token, token2, monkeypatch):
     agents = {a["name"]: a for a in authed.get("/api/agents").json()}
     assert set(agents) == {"template", "supportbot-1", "sales-bot", "shop-1", "custom-name"}
     assert all(a["status"] == "running" for a in agents.values())
-    soul = {f["name"]: f for f in authed.get(f"/api/agents/{agents['shop-1']['id']}/persona").json()}["SOUL.md"]
-    assert soul["content"] == "friendly"
+    assert _persona(agents["shop-1"]["id"])["SOUL.md"]["content"] == "default soul"
 
 
 def test_batch_errors_create_nothing(authed, fake, token, token2):
@@ -705,7 +774,7 @@ def test_publish_site_to_netlify(authed, fake, netlify_fake, token):
     from fake_netlify import GOOD_TOKEN
 
     aid = _create(authed, token, "bot-one")
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 400 and "Netlify token" in r.json()["detail"]
 
     r = authed.put("/api/settings/netlify", json={"token": "wrong", "prefix": "me"}, headers=H)
@@ -713,17 +782,17 @@ def test_publish_site_to_netlify(authed, fake, netlify_fake, token):
     r = authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
     assert r.status_code == 200 and r.json()["account"] == {"name": "Test User"} and GOOD_TOKEN not in r.text
 
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 400 and "no site/ folder" in r.json()["detail"]
     _write_site(fake, "bot-one", {"about.html": b"<p>about</p>"})
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 400 and "index.html is missing" in r.json()["detail"]
 
     _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>", "css/style.css": b"h1{}"})
     st = authed.get(f"/api/agents/{aid}/site").json()
     assert st["configured"] and st["has_index"] and st["files"] == 3 and st["published"] is None
 
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 200, r.text
     pub = r.json()["published"]
     assert pub["url"] == "https://me-bot-one.netlify.app" and pub["files"] == 3
@@ -737,14 +806,14 @@ def test_publish_site_to_netlify(authed, fake, netlify_fake, token):
     # Republish: same Netlify site, new deploy; only the changed file is uploaded.
     netlify_fake.uploads.clear()
     _write_site(fake, "bot-one", {"index.html": b"<h1>v2</h1>"})
-    authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    _publish(aid)
     assert len(netlify_fake.sites) == 1 and len(netlify_fake.deploys) == 2
     assert netlify_fake.uploads == ["/index.html"]
     assert next(iter(netlify_fake.sites.values()))["files"]["index.html"] == b"<h1>v2</h1>"
 
     # Deleted on Netlify's side: the next publish creates a new site.
     netlify_fake.sites.clear()
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 200 and len(netlify_fake.sites) == 1
 
     r = authed.post(f"/api/agents/{aid}/site/unpublish", headers=H)
@@ -759,7 +828,7 @@ def test_site_name_taken_and_delete_agent_removes_site(authed, fake, netlify_fak
     authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
     aid = _create(authed, token, "taken-agent")  # me-taken-agent belongs to someone else
     _write_site(fake, "taken-agent", {"index.html": b"<h1>x</h1>"})
-    pub = authed.post(f"/api/agents/{aid}/site/publish", headers=H).json()["published"]
+    pub = _publish(aid).json()["published"]
     assert pub["site_name"] == "me-taken-agent-2"
     assert len(netlify_fake.sites) == 1
     authed.delete(f"/api/agents/{aid}", headers=H)
@@ -811,7 +880,7 @@ def test_publish_checks_html_and_reports_wrong_content_type(authed, fake, netlif
     authed.put("/api/settings/netlify", json={"token": GOOD_TOKEN, "prefix": "me"}, headers=H)
     aid = _create(authed, token, "bot-one")
     _write_site(fake, "bot-one", {"index.html": b"```html\n<h1>Hi</h1>\n```"})
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 400 and "code fence" in r.json()["detail"] and netlify_fake.uploads == []
 
     _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>"})
@@ -819,7 +888,7 @@ def test_publish_checks_html_and_reports_wrong_content_type(authed, fake, netlif
     monkeypatch.setattr(
         netlify.httpx, "get", lambda url, **kw: httpx.Response(200, headers={"content-type": "text/plain"}, text="<h1>Hi</h1>")
     )
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 200 and "instead of HTML" in r.json()["warning"]
 
 def test_publish_warns_when_netlify_project_is_private(authed, fake, netlify_fake, token, monkeypatch):
@@ -834,7 +903,7 @@ def test_publish_warns_when_netlify_project_is_private(authed, fake, netlify_fak
     _write_site(fake, "bot-one", {"index.html": b"<h1>Hi</h1>"})
     monkeypatch.setattr(get_settings(), "site_verify", True)
     monkeypatch.setattr(netlify.httpx, "get", lambda url, **kw: httpx.Response(401, request=httpx.Request("GET", url)))
-    r = authed.post(f"/api/agents/{aid}/site/publish", headers=H)
+    r = _publish(aid)
     assert r.status_code == 200
     w = r.json()["warning"]
     assert "private on Netlify" in w and "Project visibility > Public" in w

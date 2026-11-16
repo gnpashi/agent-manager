@@ -1,10 +1,8 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Agent, AgentEvent, BASE, Balance, Meta, PersonaFile, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
+import { Agent, AgentEvent, BASE, Balance, Meta, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
-import Chat from "./Chat";
-import Files from "./Files";
-import Site from "./Site";
+import WebsiteCard from "./Site";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 import { Icon } from "../icons";
 
@@ -16,7 +14,9 @@ export default function AgentPage() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  type Tab = "chat" | "site" | "files" | "logs" | "persona" | "settings" | "events";
+  // Technical information only: conversations, files, persona and the
+  // website's content belong to the agent's user.
+  type Tab = "settings" | "logs" | "events";
   const [chosenTab, setTab] = useState<Tab | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [versions, setVersions] = useState<Versions | null>(null);
@@ -94,7 +94,7 @@ export default function AgentPage() {
 
   const transitional = ["creating", "starting", "deleting"].includes(agent.status);
   // Chat is the default view; until the user picks a tab.
-  const tab: Tab = chosenTab ?? "chat";
+  const tab: Tab = chosenTab ?? "settings";
   const s = stats?.stats;
   // Offer the newest known image that differs from what the agent runs.
   const candidate = [versions?.latest?.image, versions?.default_image].find((i) => i && i !== agent.image) ?? null;
@@ -130,9 +130,6 @@ export default function AgentPage() {
             <button className="btn" disabled={busy || transitional} onClick={() => setUpgradeTo(candidate ?? agent.image)}>
               Upgrade…
             </button>
-            <a className={`btn ${transitional ? "disabled" : ""}`} href={`${BASE}/api/agents/${agent.id}/export`}>
-              Download data
-            </a>
             <button className="btn danger-ghost" disabled={agent.status === "creating"} onClick={() => setDeleting(true)}>
               Delete
             </button>
@@ -194,18 +191,14 @@ export default function AgentPage() {
       </div>
 
       <div className="tabs">
-        {(["chat", "site", "files", "logs", "persona", "settings", "events"] as const).map((t) => (
+        {(["settings", "logs", "events"] as const).map((t) => (
           <button key={t} className={`tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
             {t[0].toUpperCase() + t.slice(1)}
           </button>
         ))}
       </div>
 
-      {tab === "chat" && <Chat agent={agent} onEnable={(a) => setAgent(a)} />}
-      {tab === "site" && <Site agent={agent} onAskAgent={() => setTab("chat")} onAgent={(a) => setAgent(a)} />}
-      {tab === "files" && <Files agent={agent} />}
       {tab === "logs" && <Logs agentId={agent.id} running={agent.status === "running" || agent.status === "error"} />}
-      {tab === "persona" && <Persona agentId={agent.id} disabled={transitional} />}
       {tab === "settings" && <Settings agent={agent} onSaved={(a) => setAgent(a)} />}
       {tab === "events" && (
         <div className="card table-card">
@@ -278,8 +271,6 @@ function DuplicateDialog({
   const [name, setName] = useState(`${agent.name}-2`.slice(0, 32));
   const [token, setToken] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [copyPersona, setCopyPersona] = useState(true);
-  const [copyMemory, setCopyMemory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Errors>({});
@@ -307,8 +298,6 @@ function DuplicateDialog({
                 name: name.trim().toLowerCase(),
                 telegram_token: token.trim(),
                 api_key: apiKey.trim(),
-                copy_persona: copyPersona,
-                copy_memory: copyMemory,
               }),
             );
           } catch (err) {
@@ -331,14 +320,7 @@ function DuplicateDialog({
         <Field label="API key (optional)" hint={`Leave empty to reuse ${agent.api_key_masked || "the same key"}.`}>
           <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="mono" autoComplete="off" />
         </Field>
-        <label className="check">
-          <input type="checkbox" checked={copyPersona} onChange={(e) => setCopyPersona(e.target.checked)} />
-          <span>Copy persona (AGENT.md, SOUL.md, USER.md, HEARTBEAT.md)</span>
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={copyMemory} onChange={(e) => setCopyMemory(e.target.checked)} />
-          <span>Copy memory (MEMORY.md)</span>
-        </label>
+        <p className="small muted">The persona, memory and conversations are not copied: they belong to the agent's user.</p>
         <ErrorBox error={error} />
         <div className="row end">
           <button type="button" className="btn ghost" onClick={onCancel} disabled={busy}>
@@ -400,95 +382,6 @@ function UpgradeDialog({
           >
             {busy ? "Starting…" : image.trim() === agent.image ? "Recreate" : "Upgrade"}
           </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Persona({ agentId, disabled }: { agentId: string; disabled: boolean }) {
-  const [files, setFiles] = useState<PersonaFile[] | null>(null);
-  const [current, setCurrent] = useState("AGENT.md");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    api
-      .persona(agentId)
-      .then((f) => {
-        setFiles(f);
-        setDrafts(Object.fromEntries(f.map((x) => [x.name, x.content])));
-      })
-      .catch((e) => setError(e.message));
-  }, [agentId]);
-
-  if (!files) return error ? <ErrorBox error={error} /> : <p className="muted">Loading…</p>;
-  const file = files.find((f) => f.name === current)!;
-  const draft = drafts[current] ?? "";
-  const dirty = draft !== file.content;
-
-  async function save() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.savePersona(agentId, current, draft);
-      setFiles((fs) => fs!.map((f) => (f.name === current ? { ...f, content: draft, exists: true } : f)));
-      setSaved(current);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="card persona">
-      <div className="persona-list">
-        {files.map((f) => (
-          <button
-            key={f.name}
-            className={`persona-item ${f.name === current ? "active" : ""}`}
-            onClick={() => {
-              setCurrent(f.name);
-              setSaved(null);
-            }}
-          >
-            <span className="mono">
-              {f.name}
-              {drafts[f.name] !== f.content ? " •" : ""}
-            </span>
-            <span className="small muted">{f.exists ? f.help.split(":")[0].split(".")[0] : "Not created yet"}</span>
-          </button>
-        ))}
-      </div>
-      <div className="persona-editor">
-        <div className="muted small">{file.help}</div>
-        <textarea
-          value={draft}
-          spellCheck={false}
-          disabled={disabled}
-          placeholder={file.exists ? "" : "This file doesn't exist yet. Write something and save to create it."}
-          onChange={(e) => {
-            setDrafts((d) => ({ ...d, [current]: e.target.value }));
-            setSaved(null);
-          }}
-        />
-        <ErrorBox error={error} />
-        <div className="row between">
-          <span className="muted small">Changes apply to the next message. No restart needed.</span>
-          <div className="row gap">
-            {saved === current && !dirty && <span className="ok small">Saved</span>}
-            {dirty && (
-              <button className="btn ghost" onClick={() => setDrafts((d) => ({ ...d, [current]: file.content }))} disabled={busy}>
-                Discard
-              </button>
-            )}
-            <button className="btn primary" onClick={save} disabled={!dirty || busy || disabled}>
-              {busy ? "Saving…" : "Save"}
-            </button>
-          </div>
         </div>
       </div>
     </div>
@@ -775,6 +668,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
       </div>
     </form>
     <ChatIntroCard agentId={agent.id} />
+    <WebsiteCard agent={agent} onAgent={onSaved} />
     </>
   );
 }
@@ -814,7 +708,7 @@ function ChatIntroCard({ agentId }: { agentId: string }) {
       <section>
         <h3>Chat welcome</h3>
         <p className="muted small" style={{ margin: 0 }}>
-          Shown at the start of every new conversation, here and in the user portal. Leave empty for a short default
+          Shown to the user at the start of every new conversation in the user portal. Leave empty for a short default
           greeting and general suggestions in the user's language. Saving doesn't restart the agent.
         </p>
         <Field label="Welcome message" hint="E.g. what the assistant is for and a tip on how to ask.">

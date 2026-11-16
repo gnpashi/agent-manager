@@ -149,7 +149,7 @@ export default function NewAgent() {
         <section>
           <h3>3. How to talk to it</h3>
           <p className="muted small" style={{ margin: 0 }}>
-            Every agent has a chat on this site (Chat tab), with file sharing. You can also connect a Telegram bot, now or later.
+            Users chat with the agent in the user portal once you assign it to them (Users page). You can also connect a Telegram bot, now or later.
           </p>
           <label className="check">
             <input type="checkbox" checked={useTelegram} onChange={(e) => setUseTelegram(e.target.checked)} />

@@ -81,6 +81,9 @@ The bot answers only the users in "Allowed Telegram users".
 
 ## Features
 
+- **Privacy: the admin sees technical information only.** For every agent the admin panel has the status, resources, settings (model, keys, Telegram), events and logs, and nothing of its content: no chat, files, persona, memory, website files, reminders or data export. The API enforces this too: the admin app has no such routes. Duplicating an agent never copies its persona or memory. Agent logs are warnings and errors only (`log_level: warn`), because at "info" PicoClaw logs parts of answers and tool calls. Users chat with their agents in the user portal; one user can have several agents.
+  - **Limits:** this is enforced by the software, not by encryption. Whoever controls the server (and the nightly backups, which are encrypted with the server's key) can still read the data on disk.
+
 - **Agents:** create, start, stop, restart, edit and delete; live logs; CPU and memory usage; event history.
 - **Web chat (Chat tab):** talk to any agent from the site, with live streamed replies, separate conversations and history kept on the server. If the phone disconnects mid-reply, the reply is still saved.
   - **How it connects:** it uses PicoClaw's built-in `pico` channel. The manager reaches each agent over an internal Docker network (`picoclaw-chat`, no internet access), and each agent has its own random token. Agents created before this feature get an **Enable chat** button, which restarts them once.

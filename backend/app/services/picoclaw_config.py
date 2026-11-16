@@ -124,7 +124,9 @@ def build_config(cfg: AgentConfigInput) -> dict:
             "host": "0.0.0.0",
             "port": GATEWAY_PORT,
             "hot_reload": False,
-            "log_level": "info",
+            # Warnings and errors only: at "info" PicoClaw logs parts of answers
+            # and tool calls, and the admin must not see conversations.
+            "log_level": "warn",
         },
     }
 

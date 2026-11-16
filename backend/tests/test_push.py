@@ -76,19 +76,30 @@ def test_only_known_push_services():
         assert not push.host_allowed(bad), bad
 
 
-def test_admin_push_subscribe_and_send(env, push_service):  # noqa: F811
+def _approved_user(admin, user, token, name="dana-bot"):
+    aid = admin.post("/api/agents", json=_body(token, name=name), headers=H).json()["id"]
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [aid]}, headers=H)
+    _login(user)
+    return aid, uid, user.get("/api/portal/me").json()["session_prefix"]
+
+
+def test_push_subscribe_and_send(env, token, push_service):  # noqa: F811
     admin, user, fake = env
+    assert user.get("/api/push/key").status_code == 401  # not logged in
+    _approved_user(admin, user, token)
     dev = Browser()
-    key = admin.get("/api/push/key").json()["public_key"]
-    assert len(_b64d(key)) == 65 and admin.get("/api/push/key").json()["public_key"] == key  # stable
-    assert user.get("/api/push/key").status_code == 401  # not logged in on the portal
+    key = user.get("/api/push/key").json()["public_key"]
+    assert len(_b64d(key)) == 65 and user.get("/api/push/key").json()["public_key"] == key  # stable
+    assert admin.get("/api/push/key").status_code == 404  # the admin app has no chat, so no push
 
     bad = dict(dev.sub, endpoint="https://evil.example/collect")
-    assert admin.post("/api/push/subscribe", json=bad, headers=H).status_code == 400
-    assert admin.post("/api/push/subscribe", json=dev.sub, headers=H).status_code == 204
-    assert admin.post("/api/push/status", json={"endpoint": dev.endpoint}, headers=H).json() == {"subscribed": True}
+    assert user.post("/api/push/subscribe", json=bad, headers=H).status_code == 400
+    assert user.post("/api/push/subscribe", json=dev.sub, headers=H).status_code == 204
+    assert user.post("/api/push/status", json={"endpoint": dev.endpoint}, headers=H).json() == {"subscribed": True}
 
-    assert admin.post("/api/push/test", headers=H).json() == {"sent": 1}
+    assert user.post("/api/push/test", headers=H).json() == {"sent": 1}
     req = push_service["requests"][-1]
     assert str(req.url) == dev.endpoint and req.headers["content-encoding"] == "aes128gcm"
     assert req.headers["authorization"].startswith("vapid t=") and req.headers["ttl"]
@@ -96,9 +107,8 @@ def test_admin_push_subscribe_and_send(env, push_service):  # noqa: F811
 
     # The push service says the device is gone: forget it.
     push_service["status"] = 410
-    assert admin.post("/api/push/test", headers=H).status_code == 502
-    assert admin.post("/api/push/status", json={"endpoint": dev.endpoint}, headers=H).json() == {"subscribed": False}
-
+    assert user.post("/api/push/test", headers=H).status_code == 502
+    assert user.post("/api/push/status", json={"endpoint": dev.endpoint}, headers=H).json() == {"subscribed": False}
 
 def test_answer_notifications_reach_the_right_person(env, token, push_service):  # noqa: F811
     admin, user, fake = env
@@ -110,19 +120,16 @@ def test_answer_notifications_reach_the_right_person(env, token, push_service): 
     admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_id": aid}, headers=H)
     prefix = user.get("/api/portal/me").json()["session_prefix"]
 
-    admin_dev, user_dev = Browser("admin"), Browser("user")
-    admin.post("/api/push/subscribe", json=admin_dev.sub, headers=H)
+    user_dev = Browser("user")
     assert user.post("/api/push/subscribe", json=user_dev.sub, headers=H).status_code == 204
 
     routes.notify_answer(aid, f"{prefix}main", "Here is **your** [report](https://x.example).\n```py\nprint(1)\n```")
-    routes.notify_answer(aid, "web-abc", "Admin answer")
+    routes.notify_answer(aid, "u00000000-other", "someone else's conversation")
     sent = {str(r.url): r for r in push_service["requests"]}
-    assert set(sent) == {user_dev.endpoint, admin_dev.endpoint}
+    assert set(sent) == {user_dev.endpoint}
     u = user_dev.decrypt(sent[user_dev.endpoint].content)
     assert u["title"] == "dana-bot" and u["body"] == "Here is your report. [code]"
-    assert u["url"] == f"/?session={prefix}main"
-    a = admin_dev.decrypt(sent[admin_dev.endpoint].content)
-    assert a["body"] == "Admin answer" and a["url"] == f"/agents/{aid}?session=web-abc"
+    assert u["url"] == f"/?agent={aid}&session={prefix}main"
 
     # A deleted user's devices are forgotten.
     admin.delete(f"/api/users/{uid}", headers=H)
@@ -163,7 +170,7 @@ def test_rename_delete_search_conversations(env, token):  # noqa: F811
     assert [h["message_id"] for h in user.get(f"/api/agents/{aid}/chat/search?q=r_a").json()] == ["m2"]  # "flour_and"
     assert user.get(f"/api/agents/{aid}/chat/search?q=0%25 o").json()[0]["message_id"] == "m2"
     assert user.get(f"/api/agents/{aid}/chat/search?q=%25").json() == []  # too short
-    assert {h["message_id"] for h in admin.get(f"/api/agents/{aid}/chat/search?q=bread").json()} == {"m1", "m4"}
+    assert {h["message_id"] for h in chat.search(aid, "bread")} == {"m1", "m4"}
 
     # Rename: shows the new name; an empty name goes back to the first message.
     assert user.patch(f"/api/agents/{aid}/chat/sessions/{mine}", json={"title": "  Bread  ideas "}, headers=H).status_code == 204
@@ -182,9 +189,7 @@ def test_rename_delete_search_conversations(env, token):  # noqa: F811
     assert user.get(f"/api/agents/{aid}/chat/sessions").json() == []
     assert user.get(f"/api/agents/{aid}/chat/history?session_id={mine}").json() == []
     assert not os.path.exists(os.path.join(chat.chat_files_dir(aid), stored))
-    assert [s["session_id"] for s in admin.get(f"/api/agents/{aid}/chat/sessions").json()] == [theirs]
-    assert admin.delete(f"/api/agents/{aid}/chat/sessions/{theirs}", headers=H).status_code == 204
-    assert admin.get(f"/api/agents/{aid}/chat/sessions").json() == []
+    assert [s["session_id"] for s in chat.sessions(aid)] == [theirs]  # other conversations untouched
 
 
 def test_manifest_and_service_worker(tmp_path, monkeypatch):
@@ -325,9 +330,11 @@ def test_chat_intro_and_portal_reminders(env, token):  # noqa: F811
          "payload": {"kind": "agent_turn", "message": "b", "channel": "pico", "to": "pico:web"}},
     ]}  # fmt: skip
     fake.write_file(cid, "/root/.picoclaw/workspace/cron/jobs.json", json.dumps(jobs).encode())
-    assert [j["id"] for j in admin.get(f"/api/agents/{aid}/reminders").json()] == ["admins", "mine"]
+    from test_api import _svc_call
+
+    assert [j["id"] for j in _svc_call("list_reminders", aid)] == ["admins", "mine"]
     mine = user.get(f"/api/agents/{aid}/reminders").json()
     assert [(j["id"], j["session_id"]) for j in mine] == [("mine", f"{prefix}main")]
     assert user.delete(f"/api/agents/{aid}/reminders/admins", headers=H).status_code == 404
     assert user.delete(f"/api/agents/{aid}/reminders/mine", headers=H).status_code == 204
-    assert [j["id"] for j in admin.get(f"/api/agents/{aid}/reminders").json()] == ["admins"]
+    assert [j["id"] for j in _svc_call("list_reminders", aid)] == ["admins"]

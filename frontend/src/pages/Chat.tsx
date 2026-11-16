@@ -172,6 +172,7 @@ export default function Chat({
     if (!sessionFromUrl()) return;
     const url = new URL(location.href);
     url.searchParams.delete("session");
+    url.searchParams.delete("agent");
     history.replaceState(history.state, "", url.toString());
   }, []);
   const wsRef = useRef<WebSocket | null>(null);
@@ -194,7 +195,10 @@ export default function Chat({
   // conversation, with what arrived meanwhile.
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const sid = new URL((e as CustomEvent<string>).detail, location.href).searchParams.get("session");
+      const target = new URL((e as CustomEvent<string>).detail, location.href);
+      const aid = target.searchParams.get("agent");
+      if (aid && aid !== agent.id) return; // another agent's: the portal switches agents
+      const sid = target.searchParams.get("session");
       if (!sid || !/^[A-Za-z0-9_-]{1,64}$/.test(sid) || !(sid === defaultSession || sid.startsWith(sessionPrefix))) return;
       stick.current = true;
       setSessionId((cur) => {
@@ -204,7 +208,7 @@ export default function Chat({
     };
     window.addEventListener("am:open-session", onOpen);
     return () => window.removeEventListener("am:open-session", onOpen);
-  }, [defaultSession, sessionPrefix]);
+  }, [defaultSession, sessionPrefix, agent.id]);
   useEffect(() => {
     const onImage = (e: Event) => setLightbox((e as CustomEvent).detail);
     window.addEventListener("am:image", onImage);

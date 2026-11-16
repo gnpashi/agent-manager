@@ -164,8 +164,9 @@ function NetlifySettingsCard() {
       <section>
         <h3>Website publishing (Netlify)</h3>
         <p className="muted small" style={{ margin: 0 }}>
-          Agents build websites in their <span className="mono">site/</span> folder; the Publish button on an agent's
-          Site tab puts it on Netlify as its own site. The token stays here, encrypted; agents never see it.
+          Agents build websites in their <span className="mono">site/</span> folder and, when the user asks, publish
+          them on Netlify, each as its own site (turn it on per agent in its Settings tab). The token stays here,
+          encrypted; agents never see it.
         </p>
         <ol className="steps small">
           <li>
@@ -234,7 +235,7 @@ function VoiceSettingsCard() {
       <section>
         <h3>Voice messages (Groq)</h3>
         <p className="muted small" style={{ margin: 0 }}>
-          With a key here, every chat (yours and your users') gets a microphone button: the recording is transcribed with Whisper
+          With a key here, every user's chat gets a microphone button: the recording is transcribed with Whisper
           ({cfg?.model ?? "whisper-large-v3"}) and the agent receives the text. The recording stays on this server and can be
           played back in the chat. The key stays here, encrypted; agents never see it.
         </p>

@@ -107,7 +107,7 @@ def config_rev() -> str:
     """Changes when the manager writes agent configs differently, so existing
     agents are brought up to date once (see AgentService.bring_up_to_date)."""
     s = get_settings()
-    return f"2;iter={s.agent_max_tool_iterations};parallel={s.agent_max_parallel_turns}"
+    return f"3;iter={s.agent_max_tool_iterations};parallel={s.agent_max_parallel_turns};log=warn"
 
 
 def parse_docker_time(value: str) -> datetime | None:

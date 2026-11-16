@@ -180,3 +180,50 @@ def test_login_rate_limit(env):
     _signup(user)
     codes = [_login(user, password=f"wrong-{i}").status_code for i in range(10)]
     assert codes[:8] == [401] * 8 and codes[8:] == [429, 429]
+
+
+def test_user_with_several_agents(env, token):
+    admin, user, fake = env
+    a1 = admin.post("/api/agents", json=_body(token, name="home-bot"), headers=H).json()["id"]
+    a2 = admin.post("/api/agents", json=_body(T2, name="work-bot"), headers=H).json()["id"]
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    r = admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [a2, a1]}, headers=H)
+    assert [a["name"] for a in r.json()["agents"]] == ["home-bot", "work-bot"]
+    _login(user)
+    me = user.get("/api/portal/me").json()
+    assert [a["name"] for a in me["agents"]] == ["home-bot", "work-bot"]
+    prefix = me["session_prefix"]
+    for aid in (a1, a2):
+        assert user.get(f"/api/agents/{aid}/chat/history?session_id={prefix}main").status_code == 200
+
+    # Another user can't get an agent that's taken.
+    _signup(user, email="eve@example.com")
+    eve = next(u for u in admin.get("/api/users").json() if u["email"] == "eve@example.com")
+    assert admin.patch(f"/api/users/{eve['id']}", json={"agent_ids": [a1]}, headers=H).status_code == 409
+
+    # Removing one agent from the user takes away access to it only.
+    admin.patch(f"/api/users/{uid}", json={"agent_ids": [a1]}, headers=H)
+    assert user.get(f"/api/agents/{a2}/chat/history?session_id={prefix}main").status_code == 404
+    assert user.get(f"/api/agents/{a1}/chat/history?session_id={prefix}main").status_code == 200
+    assert admin.patch(f"/api/users/{eve['id']}", json={"agent_ids": [a2]}, headers=H).status_code == 200
+
+
+def test_old_single_agent_assignments_are_migrated(env, token):
+    admin, user, fake = env
+    from app.db import _migrate_owners, session_factory
+    from app.models import AgentOwner, User
+
+    aid = admin.post("/api/agents", json=_body(token, name="old-bot"), headers=H).json()["id"]
+    _signup(user)
+    db = session_factory()()
+    u = db.query(User).one()
+    u.agent_id, u.status = aid, "approved"  # as stored by an older version
+    db.commit()
+    db.close()
+    _migrate_owners()
+    db = session_factory()()
+    assert db.get(AgentOwner, aid).user_id == u.id and db.get(User, u.id).agent_id is None
+    db.close()
+    _login(user)
+    assert [a["id"] for a in user.get("/api/portal/me").json()["agents"]] == [aid]

@@ -35,8 +35,6 @@ export default function BatchPage() {
     description: "",
     name_prefix: "agent",
   });
-  const [copyPersona, setCopyPersona] = useState(true);
-  const [copyMemory, setCopyMemory] = useState(false);
   const [tokens, setTokens] = useState("");
   const [result, setResult] = useState<BatchResult | null>(null);
   const [checkedKey, setCheckedKey] = useState("");
@@ -61,8 +59,6 @@ export default function BatchPage() {
       allow_from: f.allow_from.split(/[\s,]+/).filter(Boolean),
       description: f.description,
       name_prefix: f.name_prefix || "agent",
-      copy_persona: Boolean(template) && copyPersona,
-      copy_memory: Boolean(template) && copyMemory,
       items: lines.map(({ line, name, telegram_token }) => ({ line, name, telegram_token })),
     };
   }
@@ -137,18 +133,6 @@ export default function BatchPage() {
               ))}
             </select>
           </Field>
-          {template && (
-            <div className="check-row">
-              <label className="check">
-                <input type="checkbox" checked={copyPersona} onChange={(e) => setCopyPersona(e.target.checked)} />
-                <span>Copy persona from {template.name}</span>
-              </label>
-              <label className="check">
-                <input type="checkbox" checked={copyMemory} onChange={(e) => setCopyMemory(e.target.checked)} />
-                <span>Copy memory</span>
-              </label>
-            </div>
-          )}
           <div className="grid-2">
             <Field label="Provider">
               <select value={f.provider} onChange={set("provider")}>

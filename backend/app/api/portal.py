@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db, session_factory
-from ..models import Agent, User, UserStatus
+from ..models import Agent, AgentOwner, User, UserStatus
 from ..services.agent_service import AgentService
 from ..services.notifier import notify
 from ..settings import get_settings
@@ -98,10 +98,17 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
-def owned_agent(agent_id: str, user: User = Depends(current_user)) -> User:
-    """The user is approved and this is their agent (404 otherwise, so other
-    agents' ids are not even confirmed to exist)."""
-    if user.status != UserStatus.APPROVED or not user.agent_id or user.agent_id != agent_id:
+def owns(db: Session, user: User, agent_id: str) -> bool:
+    if user.status != UserStatus.APPROVED:
+        return False
+    o = db.get(AgentOwner, agent_id)
+    return o is not None and o.user_id == user.id
+
+
+def owned_agent(agent_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
+    """The user is approved and this is one of their agents (404 otherwise, so
+    other agents' ids are not even confirmed to exist)."""
+    if not owns(db, user, agent_id):
         raise HTTPException(404, "Not found")
     return user
 
@@ -181,12 +188,16 @@ def logout(request: Request):
 
 @router.get("/portal/me")
 def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    agent = db.get(Agent, user.agent_id) if user.status == UserStatus.APPROVED and user.agent_id else None
+    agents = []
+    if user.status == UserStatus.APPROVED:
+        ids = [o.agent_id for o in db.scalars(select(AgentOwner).where(AgentOwner.user_id == user.id))]
+        agents = sorted((a for a in (db.get(Agent, i) for i in ids) if a), key=lambda a: a.name)
     return {
         "email": user.email,
         "name": user.name,
         "status": user.status,
-        "agent": _agent_info(agent),
+        "agents": [_agent_info(a) for a in agents],
+        "agent": _agent_info(agents[0]) if agents else None,  # older clients
         "session_prefix": session_prefix(user),
     }
 
@@ -323,7 +334,7 @@ async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = ""):
         allowed = (
             user is not None
             and user.status == UserStatus.APPROVED
-            and user.agent_id == agent_id
+            and owns(db, user, agent_id)
             and session_id.startswith(session_prefix(user))
             and re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id) is not None
         )

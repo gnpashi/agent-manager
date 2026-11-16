@@ -10,9 +10,21 @@ type Me = {
   email: string;
   name: string;
   status: "pending" | "approved" | "disabled";
-  agent: (ChatAgent & { description: string }) | null;
+  agents: (ChatAgent & { description: string })[];
   session_prefix: string;
 };
+
+const AGENT_KEY = "am-portal-agent";
+function rememberedAgent(): string | null {
+  // A notification link names the agent: ?agent=...&session=...
+  const linked = new URLSearchParams(location.search).get("agent");
+  if (linked) return linked;
+  try {
+    return localStorage.getItem(AGENT_KEY);
+  } catch {
+    return null;
+  }
+}
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${BASE}/api/portal${path}`, {
@@ -32,6 +44,30 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export default function PortalApp() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [agentId, setAgentId] = useState<string | null>(rememberedAgent);
+  useEffect(() => {
+    if (!agentId) return;
+    try {
+      localStorage.setItem(AGENT_KEY, agentId);
+    } catch {
+      /* private mode */
+    }
+  }, [agentId]);
+  useEffect(() => {
+    // A tapped notification for another of the user's agents: switch to it
+    // (the conversation is in the URL for the chat to pick up).
+    const onOpen = (e: Event) => {
+      const url = new URL((e as CustomEvent<string>).detail, location.href);
+      const aid = url.searchParams.get("agent");
+      if (!aid) return;
+      setAgentId((cur) => {
+        if (cur !== aid) history.replaceState(history.state, "", url.pathname + url.search);
+        return aid;
+      });
+    };
+    window.addEventListener("am:open-session", onOpen);
+    return () => window.removeEventListener("am:open-session", onOpen);
+  }, []);
 
   const refresh = useCallback(() => {
     call<Me>("GET", "/me")
@@ -48,7 +84,7 @@ export default function PortalApp() {
 
   // While waiting for approval or an agent, check every 30s so the page updates by itself.
   useEffect(() => {
-    if (!me || (me.status === "approved" && me.agent)) return;
+    if (!me || (me.status === "approved" && me.agents.length)) return;
     const t = setInterval(refresh, 30_000);
     return () => clearInterval(t);
   }, [me, refresh]);
@@ -57,12 +93,24 @@ export default function PortalApp() {
   if (me === null) return <Auth onLoggedIn={setMe} />;
 
   const logout = () => call("POST", "/logout").finally(() => setMe(null));
+  const agent = me.agents.find((a) => a.id === agentId) ?? me.agents[0] ?? null;
 
   return (
     <div className="portal">
       <header className="topbar">
         <span className="brand">
-          <Icon name="logo" className="icon logo" /> {me.agent?.name ?? document.title}
+          <Icon name="logo" className="icon logo" />{" "}
+          {me.agents.length > 1 && agent ? (
+            <select className="agent-switch" value={agent.id} onChange={(e) => setAgentId(e.target.value)} aria-label={t("Assistant")}>
+              {me.agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            (agent?.name ?? document.title)
+          )}
         </span>
         <div className="topbar-right">
           <InstallButton />
@@ -80,12 +128,13 @@ export default function PortalApp() {
           </Notice>
         ) : me.status === "disabled" ? (
           <Notice title={t("Account disabled")}>{t("This account has been disabled.")}</Notice>
-        ) : !me.agent ? (
+        ) : !agent ? (
           <Notice title={t("You're approved")} refresh={refresh}>
             {t("Your assistant is being set up. This page will update by itself when it's ready.")}
           </Notice>
         ) : (
-          <Chat agent={me.agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
+          // A fresh chat per agent (its own conversations, connection and state).
+          <Chat key={agent.id} agent={agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
         )}
       </main>
     </div>

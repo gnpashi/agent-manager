@@ -146,6 +146,7 @@ const HE: Record<string, string> = {
   Language: "שפה",
   // portal
   "Log out": "יציאה",
+  Assistant: "עוזר",
   "Log in": "כניסה",
   "Create account": "הרשמה",
   Email: "אימייל",

@@ -193,3 +193,13 @@ class PushSubscription(Base):
     p256dh: Mapped[str] = mapped_column(String(128))
     auth: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class AgentOwner(Base):
+    """Which portal user an agent belongs to. A user can have several agents;
+    an agent has at most one user. (Replaces users.agent_id, which allowed one.)"""
+
+    __tablename__ = "agent_owners"
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

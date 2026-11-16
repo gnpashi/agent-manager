@@ -1644,3 +1644,22 @@ audio.voice {
 .error-details summary {
   cursor: pointer;
 }
+
+.user-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.user-agents select {
+  width: auto;
+  max-width: 200px;
+}
+
+.agent-switch {
+  width: auto;
+  max-width: 55vw;
+  font: inherit;
+  font-weight: 700;
+  padding: 4px 8px;
+}

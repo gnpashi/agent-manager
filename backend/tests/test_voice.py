@@ -32,11 +32,17 @@ def groq(monkeypatch):
 AUDIO = b"\x1aE\xdf\xa3fake-webm-opus-audio"
 
 
-def test_voice_settings_and_admin_voice_message(env, token, groq):  # noqa: F811
+def test_voice_settings_and_voice_message(env, token, groq):  # noqa: F811
     admin, user, fake = env
     aid = admin.post("/api/agents", json=_body(token, name="voice-bot"), headers=H).json()["id"]
-    assert admin.get("/api/voice/status").json() == {"enabled": False}
-    r = admin.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm"})
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [aid]}, headers=H)
+    _login(user)
+    assert user.get("/api/voice/status").json() == {"enabled": False}
+    # The admin app has no chat: no voice messages there.
+    assert admin.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm"}).status_code in (404, 405)
+    r = user.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm"})
     assert r.status_code == 503 and "Groq API key" in r.json()["detail"]
 
     groq["key_ok"] = False
@@ -45,9 +51,9 @@ def test_voice_settings_and_admin_voice_message(env, token, groq):  # noqa: F811
     r = admin.put("/api/settings/voice", json={"api_key": "gsk_good_key_1234"}, headers=H)
     assert r.status_code == 200 and r.json()["key_masked"] == "••••1234"
     assert groq["calls"][-1][2] == {"Authorization": "Bearer gsk_good_key_1234"}
-    assert admin.get("/api/voice/status").json() == {"enabled": True}
+    assert user.get("/api/voice/status").json() == {"enabled": True}
 
-    r = admin.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm;codecs=opus"})
+    r = user.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm;codecs=opus"})
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["transcript"] == "שלום, מה שלומך?"
@@ -58,27 +64,27 @@ def test_voice_settings_and_admin_voice_message(env, token, groq):  # noqa: F811
     assert files["file"][1] == AUDIO and files["file"][2] == "audio/webm" and data["model"] == "whisper-large-v3"
 
     # Plays back inline as audio (and is a plain download without inline=1).
-    played = admin.get(f"/{att['url']}?inline=1")
+    played = user.get(f"/{att['url']}?inline=1")
     assert played.content == AUDIO and played.headers["content-type"] == "audio/webm"
     assert played.headers["content-disposition"].startswith("inline")
-    assert admin.get(f"/{att['url']}").headers["content-disposition"].startswith("attachment")
+    assert user.get(f"/{att['url']}").headers["content-disposition"].startswith("attachment")
 
     # Safari records mp4.
-    r = admin.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/mp4"})
+    r = user.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/mp4"})
     assert r.json()["attachment"]["filename"].endswith(".m4a")
 
     # Not audio, empty, or nothing was said: refused, nothing kept.
     before = set(os.listdir(chat.chat_files_dir(aid)))
-    assert admin.post(f"/api/agents/{aid}/chat/voice", content=b"<svg/>", headers={**H, "Content-Type": "image/svg+xml"}).status_code == 400
-    assert admin.post(f"/api/agents/{aid}/chat/voice", content=b"", headers={**H, "Content-Type": "audio/webm"}).status_code == 400
+    assert user.post(f"/api/agents/{aid}/chat/voice", content=b"<svg/>", headers={**H, "Content-Type": "image/svg+xml"}).status_code == 400
+    assert user.post(f"/api/agents/{aid}/chat/voice", content=b"", headers={**H, "Content-Type": "audio/webm"}).status_code == 400
     groq["text"] = "   "
-    r = admin.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm"})
+    r = user.post(f"/api/agents/{aid}/chat/voice", content=AUDIO, headers={**H, "Content-Type": "audio/webm"})
     assert r.status_code == 400 and "No speech" in r.json()["detail"]
     assert set(os.listdir(chat.chat_files_dir(aid))) == before
 
     # Removing the key turns it off.
     admin.put("/api/settings/voice", json={"api_key": ""}, headers=H)
-    assert admin.get("/api/voice/status").json() == {"enabled": False}
+    assert user.get("/api/voice/status").json() == {"enabled": False}
 
 
 def test_portal_voice_messages(env, token, groq):  # noqa: F811

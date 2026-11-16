@@ -7,8 +7,7 @@ export type PortalUser = {
   email: string;
   name: string;
   status: "pending" | "approved" | "disabled";
-  agent_id: string | null;
-  agent_name: string | null;
+  agents: { id: string; name: string }[];
   created_at: string | null;
   approved_at: string | null;
   last_login_at: string | null;
@@ -32,7 +31,7 @@ export default function UsersPage() {
   }, []);
   useEffect(load, [load]);
 
-  async function update(u: PortalUser, body: { status?: string; agent_id?: string }) {
+  async function update(u: PortalUser, body: { status?: string; agent_ids?: string[] }) {
     setBusy(u.id);
     setError(null);
     try {
@@ -45,7 +44,7 @@ export default function UsersPage() {
     }
   }
 
-  const assigned = new Map((users ?? []).filter((u) => u.agent_id).map((u) => [u.agent_id!, u.email]));
+  const assigned = new Map((users ?? []).flatMap((u) => u.agents.map((a) => [a.id, u.email] as const)));
   const pending = (users ?? []).filter((u) => u.status === "pending").length;
 
   return (
@@ -53,8 +52,8 @@ export default function UsersPage() {
       <div className="page-head">
         <h1>Users</h1>
         <p className="muted">
-          People who signed up on the public chat portal. Approve them and assign one agent each; they only see the chat
-          with that agent. {pending > 0 && <strong>{pending} waiting for approval.</strong>}
+          People who signed up on the public chat portal. Approve them and assign their agents (one or more); they only see
+          the chat with their own agents. You don't see their conversations. {pending > 0 && <strong>{pending} waiting for approval.</strong>}
         </p>
       </div>
       <ErrorBox error={error} />
@@ -72,7 +71,7 @@ export default function UsersPage() {
               <tr>
                 <th>User</th>
                 <th>Status</th>
-                <th>Agent</th>
+                <th>Agents</th>
                 <th className="right">Actions</th>
               </tr>
             </thead>
@@ -91,24 +90,40 @@ export default function UsersPage() {
                     <span className={`badge user-${u.status}`}>{u.status}</span>
                   </td>
                   <td>
-                    <select
-                      value={u.agent_id ?? ""}
-                      disabled={busy === u.id}
-                      onChange={(e) => update(u, { agent_id: e.target.value })}
-                      aria-label={`Agent for ${u.email}`}
-                    >
-                      <option value="">— none —</option>
-                      {agents.map((a) => {
-                        const owner = assigned.get(a.id);
-                        const taken = owner && owner !== u.email;
-                        return (
-                          <option key={a.id} value={a.id} disabled={Boolean(taken)}>
-                            {a.name}
-                            {taken ? ` (${owner})` : ""}
-                          </option>
-                        );
-                      })}
-                    </select>
+                    <div className="user-agents">
+                      {u.agents.map((a) => (
+                        <span key={a.id} className="chip">
+                          <span className="chip-name">{a.name}</span>
+                          <button
+                            className="chip-x"
+                            disabled={busy === u.id}
+                            aria-label={`Remove ${a.name} from ${u.email}`}
+                            onClick={() => update(u, { agent_ids: u.agents.filter((x) => x.id !== a.id).map((x) => x.id) })}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <select
+                        value=""
+                        disabled={busy === u.id}
+                        onChange={(e) => e.target.value && update(u, { agent_ids: [...u.agents.map((x) => x.id), e.target.value] })}
+                        aria-label={`Add an agent for ${u.email}`}
+                      >
+                        <option value="">+ Add agent…</option>
+                        {agents
+                          .filter((a) => !u.agents.some((x) => x.id === a.id))
+                          .map((a) => {
+                            const owner = assigned.get(a.id);
+                            return (
+                              <option key={a.id} value={a.id} disabled={Boolean(owner)}>
+                                {a.name}
+                                {owner ? ` (${owner})` : ""}
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
                   </td>
                   <td className="right">
                     <div className="row end gap-sm actions">
@@ -142,7 +157,7 @@ export default function UsersPage() {
                         className="btn sm danger-ghost"
                         disabled={busy === u.id}
                         onClick={async () => {
-                          if (!confirm(`Delete ${u.email}? Their agent and its chat history stay.`)) return;
+                          if (!confirm(`Delete ${u.email}? Their agents stay, without an owner.`)) return;
                           try {
                             await api.deleteUser(u.id);
                           } catch (e) {

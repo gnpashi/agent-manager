@@ -38,6 +38,7 @@ def init_engine(url: str | None = None):
     from . import models  # noqa: F401  (register tables)
 
     Base.metadata.create_all(_engine)
+    _migrate_owners()
     # create_all adds indexes only with new tables; add newer ones to old databases.
     for table in Base.metadata.sorted_tables:
         for index in table.indexes:
@@ -55,5 +56,22 @@ def get_db() -> Iterator[Session]:
     db = session_factory()()
     try:
         yield db
+    finally:
+        db.close()
+
+
+def _migrate_owners() -> None:
+    """One agent per user (users.agent_id) became several (agent_owners)."""
+    from sqlalchemy import select
+
+    from .models import AgentOwner, User
+
+    db = _SessionLocal()
+    try:
+        for u in db.scalars(select(User).where(User.agent_id.is_not(None))):
+            if db.get(AgentOwner, u.agent_id) is None:
+                db.add(AgentOwner(agent_id=u.agent_id, user_id=u.id))
+            u.agent_id = None
+        db.commit()
     finally:
         db.close()

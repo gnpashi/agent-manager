@@ -128,6 +128,7 @@ def _public_plan(plan: dict) -> dict:
 @router.post("/agents/batch", dependencies=[Depends(require_admin)])
 def create_batch(body: BatchIn, bg: BackgroundTasks, svc: AgentService = Depends(service)):
     spec = body.model_dump(exclude={"dry_run"})
+    spec["copy_persona"] = spec["copy_memory"] = False  # users' private content stays with their agent
     spec["items"] = [i.model_dump() for i in body.items]
     plan = _call(svc.plan_batch, **spec)
     out = _public_plan(plan)
@@ -145,8 +146,9 @@ def duplicate_agent(agent_id: str, body: DuplicateIn, bg: BackgroundTasks, svc: 
         svc.plan_batch,
         template_agent_id=agent_id,
         api_key=body.api_key,
-        copy_persona=body.copy_persona,
-        copy_memory=body.copy_memory,
+        # The persona and memory are the user's: never copied by the admin.
+        copy_persona=False,
+        copy_memory=False,
         items=[{"name": body.name, "telegram_token": body.telegram_token}],
     )
     if not plan["ok"]:
@@ -196,17 +198,6 @@ def agent_balance(agent_id: str, refresh: bool = False, svc: AgentService = Depe
     return {"applicable": True, **(result or {})}
 
 
-@router.get("/agents/{agent_id}/persona", dependencies=[Depends(require_admin)])
-def get_persona(agent_id: str, svc: AgentService = Depends(service)):
-    return _call(svc.read_persona, agent_id)
-
-
-@router.put("/agents/{agent_id}/persona/{name:path}", dependencies=[Depends(require_admin)])
-def put_persona(agent_id: str, name: str, body: PersonaIn, svc: AgentService = Depends(service)):
-    _call(svc.write_persona, agent_id, name, body.content)
-    return {"ok": True}
-
-
 @router.post("/agents/{agent_id}/{action}", response_model=AgentOut, dependencies=[Depends(require_admin)])
 def power(agent_id: str, action: str, svc: AgentService = Depends(service)):
     fn = {"start": svc.start, "stop": svc.stop, "restart": svc.restart}.get(action)
@@ -219,16 +210,6 @@ def power(agent_id: str, action: str, svc: AgentService = Depends(service)):
 def delete_agent(agent_id: str, svc: AgentService = Depends(service)):
     _call(svc.delete, agent_id)
     return Response(status_code=204)
-
-
-@router.get("/agents/{agent_id}/export", dependencies=[Depends(require_admin)])
-def export_agent(agent_id: str, svc: AgentService = Depends(service)):
-    name, data = _call(svc.export, agent_id)
-    return Response(
-        data,
-        media_type="application/x-tar",
-        headers={"Content-Disposition": f'attachment; filename="{name}-data.tar"'},
-    )
 
 
 @router.get("/agents/{agent_id}/logs", dependencies=[Depends(require_admin)])
@@ -370,7 +351,8 @@ def restore_backup(name: str, body: RestoreIn, db: Session = Depends(get_db)):
 # ---------- portal users (admin) ----------
 class UserUpdateIn(BaseModel):
     status: str | None = None  # pending | approved | disabled
-    agent_id: str | None = None  # "" = unassign
+    agent_ids: list[str] | None = None  # the user's agents (replaces the list)
+    agent_id: str | None = None  # older clients: one agent, "" = none
     name: str | None = None
 
 
@@ -378,15 +360,17 @@ class PasswordIn(BaseModel):
     password: str
 
 
-def _user_out(u, agents: dict) -> dict:
-    a = agents.get(u.agent_id) if u.agent_id else None
+def _user_out(u, agents: dict, owners: dict) -> dict:
+    mine = sorted((agents[aid] for aid, uid in owners.items() if uid == u.id and aid in agents), key=lambda a: a.name)
     return {
         "id": u.id,
         "email": u.email,
         "name": u.name,
         "status": u.status,
-        "agent_id": u.agent_id,
-        "agent_name": a.name if a else None,
+        "agents": [{"id": a.id, "name": a.name} for a in mine],
+        # One agent per user before; kept for older clients.
+        "agent_id": mine[0].id if mine else None,
+        "agent_name": mine[0].name if mine else None,
         "created_at": u.created_at.isoformat() if u.created_at else None,
         "approved_at": u.approved_at.isoformat() if u.approved_at else None,
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
@@ -399,11 +383,14 @@ def list_users(db: Session = Depends(get_db)):
 
     from ..models import Agent, User
 
+    from ..models import AgentOwner
+
     agents = {a.id: a for a in db.scalars(select(Agent))}
+    owners = {o.agent_id: o.user_id for o in db.scalars(select(AgentOwner))}
     users = db.scalars(select(User).order_by(User.created_at.desc())).all()
     # Pending first, then the rest, newest first within each group.
     users = sorted(users, key=lambda u: u.status != "pending")
-    return [_user_out(u, agents) for u in users]
+    return [_user_out(u, agents, owners) for u in users]
 
 
 @router.patch("/users/{user_id}", dependencies=[Depends(require_admin)])
@@ -423,23 +410,36 @@ def update_user(user_id: str, body: UserUpdateIn, db: Session = Depends(get_db))
         if body.status == UserStatus.APPROVED and u.status != UserStatus.APPROVED:
             u.approved_at = datetime.now(timezone.utc)
         u.status = body.status
-    if body.agent_id is not None:
-        if body.agent_id == "":
-            u.agent_id = None
-        else:
-            agent = db.get(Agent, body.agent_id)
+    from ..models import AgentOwner
+
+    wanted = body.agent_ids
+    if wanted is None and body.agent_id is not None:  # older clients: one agent
+        wanted = [body.agent_id] if body.agent_id else []
+    if wanted is not None:
+        wanted = list(dict.fromkeys(a for a in wanted if a))
+        for aid in wanted:
+            agent = db.get(Agent, aid)
             if agent is None:
                 raise HTTPException(404, "Agent not found")
-            other = db.scalars(select(User).where(User.agent_id == agent.id, User.id != u.id)).first()
-            if other:
-                raise HTTPException(409, f"{agent.name} is already assigned to {other.email}")
-            u.agent_id = agent.id
+            owner = db.get(AgentOwner, aid)
+            if owner and owner.user_id != u.id:
+                other = db.get(User, owner.user_id)
+                raise HTTPException(409, f"{agent.name} is already assigned to {other.email if other else 'another user'}")
+        for o in db.scalars(select(AgentOwner).where(AgentOwner.user_id == u.id)):
+            if o.agent_id not in wanted:
+                db.delete(o)
+        for aid in wanted:
+            if db.get(AgentOwner, aid) is None:
+                db.add(AgentOwner(agent_id=aid, user_id=u.id))
     if body.name is not None:
         u.name = body.name.strip()[:100]
-    db.add(Event(action="user_updated", details=f"{u.email}: status={u.status}, agent={u.agent_id or '-'}"))
+    db.flush()
+    names = [db.get(Agent, o.agent_id).name for o in db.scalars(select(AgentOwner).where(AgentOwner.user_id == u.id))]
+    db.add(Event(action="user_updated", details=f"{u.email}: status={u.status}, agents={', '.join(names) or '-'}"))
     db.commit()
     agents = {a.id: a for a in db.scalars(select(Agent))}
-    return _user_out(u, agents)
+    owners = {o.agent_id: o.user_id for o in db.scalars(select(AgentOwner))}
+    return _user_out(u, agents, owners)
 
 
 @router.put("/users/{user_id}/password", dependencies=[Depends(require_admin)])
@@ -522,7 +522,8 @@ def _admin_agent(agent_id: str, _: str = Depends(require_admin), db: Session = D
     _call(AgentService(db, docker_service()).get, agent_id)
 
 
-add_voice_routes(router, require_admin, _admin_agent)
+# No voice messages, push or chat in the admin app: the admin has no access to
+# the agents' conversations (only the user portal does).
 
 
 # ---------- website publishing (Netlify) ----------
@@ -554,11 +555,6 @@ def put_netlify(body: NetlifyIn, db: Session = Depends(get_db)):
 @router.get("/agents/{agent_id}/site", dependencies=[Depends(require_admin)])
 def site_status(agent_id: str, svc: AgentService = Depends(service)):
     return _call(svc.site_status, agent_id)
-
-
-@router.post("/agents/{agent_id}/site/publish", dependencies=[Depends(require_admin)])
-def publish_site(agent_id: str, svc: AgentService = Depends(service)):
-    return _call(svc.publish_site, agent_id)
 
 
 class SelfPublishIn(BaseModel):
@@ -656,12 +652,13 @@ def notify_answer(agent_id: str, session_id: str, text: str) -> None:
             return
         m = re.match(r"^u([0-9a-f]{8})-", session_id)
         if m:
-            user = db.scalars(
-                select(User).where(User.agent_id == agent_id, User.id.startswith(m.group(1)), User.status == UserStatus.APPROVED)
-            ).first()
-            if user is None:
+            from ..models import AgentOwner
+
+            o = db.get(AgentOwner, agent_id)
+            user = db.get(User, o.user_id) if o else None
+            if user is None or not user.id.startswith(m.group(1)) or user.status != UserStatus.APPROVED:
                 return
-            owner, url = f"user:{user.id}", f"{s.portal_base_path}/?session={session_id}"
+            owner, url = f"user:{user.id}", f"{s.portal_base_path}/?agent={agent_id}&session={session_id}"
         else:
             owner, url = "admin", f"{s.base_path}/agents/{agent_id}?session={session_id}"
         push.send(db, owner, {"title": agent.name, "body": _plain(text) or "New message", "url": url, "tag": f"{agent_id}:{session_id}"})
@@ -716,7 +713,7 @@ def _admin_owner(_: str = Depends(require_admin)) -> str:
     return "admin"
 
 
-add_push_routes(router, _admin_owner)
+
 
 
 class SessionRenameIn(BaseModel):
@@ -734,32 +731,6 @@ async def delete_chat_session(agent_id: str, session_id: str) -> None:
 
     await asyncio.to_thread(chat.delete_session, agent_id, session_id)
     await chat_hub().drop_session(agent_id, session_id)
-
-
-@router.get("/agents/{agent_id}/chat/sessions", dependencies=[Depends(require_admin)])
-def chat_sessions(agent_id: str, svc: AgentService = Depends(service)):
-    from ..services import chat
-
-    _call(svc.get, agent_id)
-    return chat.sessions(agent_id)
-
-
-@router.patch("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204, dependencies=[Depends(require_admin)])
-async def chat_rename(agent_id: str, session_id: str, body: SessionRenameIn, db: Session = Depends(get_db)):
-    _call(AgentService(db, docker_service()).get, agent_id)
-    if not SESSION_RE.match(session_id):
-        raise HTTPException(400, "Invalid session id")
-    await rename_chat_session(agent_id, session_id, body.title)
-    return Response(status_code=204)
-
-
-@router.delete("/agents/{agent_id}/chat/sessions/{session_id}", status_code=204, dependencies=[Depends(require_admin)])
-async def chat_delete(agent_id: str, session_id: str, db: Session = Depends(get_db)):
-    _call(AgentService(db, docker_service()).get, agent_id)
-    if not SESSION_RE.match(session_id):
-        raise HTTPException(400, "Invalid session id")
-    await delete_chat_session(agent_id, session_id)
-    return Response(status_code=204)
 
 
 class IntroIn(BaseModel):
@@ -783,36 +754,6 @@ def put_chat_intro(agent_id: str, body: IntroIn, svc: AgentService = Depends(ser
     return chat.save_intro(agent_id, body.welcome, body.starters)
 
 
-@router.get("/agents/{agent_id}/reminders", dependencies=[Depends(require_admin)])
-def reminders(agent_id: str, svc: AgentService = Depends(service)):
-    return _call(svc.list_reminders, agent_id)
-
-
-@router.delete("/agents/{agent_id}/reminders/{job_id}", status_code=204, dependencies=[Depends(require_admin)])
-async def cancel_reminder(agent_id: str, job_id: str, db: Session = Depends(get_db)):
-    await asyncio.to_thread(_call, AgentService(db, docker_service()).cancel_reminder, agent_id, job_id)
-    await chat_hub().drop_agent(agent_id)  # it restarted; open chats reconnect
-    return Response(status_code=204)
-
-
-@router.get("/agents/{agent_id}/chat/search", dependencies=[Depends(require_admin)])
-def chat_search(agent_id: str, q: str = "", svc: AgentService = Depends(service)):
-    from ..services import chat
-
-    _call(svc.get, agent_id)
-    return chat.search(agent_id, q)
-
-
-@router.get("/agents/{agent_id}/chat/history", dependencies=[Depends(require_admin)])
-def chat_history(agent_id: str, session_id: str, before: str = "", limit: int = 100, svc: AgentService = Depends(service)):
-    from ..services import chat
-
-    _call(svc.get, agent_id)
-    if not SESSION_RE.match(session_id):
-        raise HTTPException(400, "Invalid session id")
-    return chat.history(agent_id, session_id, limit, before)
-
-
 @router.post("/agents/{agent_id}/chat/enable", response_model=AgentOut, dependencies=[Depends(require_admin)])
 async def enable_chat(agent_id: str, db: Session = Depends(get_db)):
     svc = AgentService(db, docker_service())
@@ -830,20 +771,6 @@ async def _read_body(request: Request, limit_mb: int) -> bytes:
             raise HTTPException(413, f"File too large (max {limit_mb} MB)")
         chunks.append(chunk)
     return b"".join(chunks)
-
-
-@router.post("/agents/{agent_id}/files/upload", dependencies=[Depends(require_admin)])
-async def upload_file(agent_id: str, request: Request, filename: str, folder: str = "uploads", db: Session = Depends(get_db)):
-    if not re.match(r"^[A-Za-z0-9_-]{1,40}$", folder):
-        raise HTTPException(400, "Invalid folder")
-    data = await _read_body(request, get_settings().chat_upload_max_mb)
-    svc = AgentService(db, docker_service())
-    return await asyncio.to_thread(_call, svc.upload_file, agent_id, filename, data, folder)
-
-
-@router.get("/agents/{agent_id}/files", dependencies=[Depends(require_admin)])
-def list_files(agent_id: str, svc: AgentService = Depends(service)):
-    return _call(svc.list_files, agent_id)
 
 
 INLINE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
@@ -899,34 +826,6 @@ async def run_chat_socket(ws: WebSocket, agent_id: str, session_id: str) -> None
         pass
     finally:
         hub.leave(s, ws)
-
-
-@router.get("/agents/{agent_id}/files/download", dependencies=[Depends(require_admin)])
-def download_file(agent_id: str, path: str, inline: bool = False, svc: AgentService = Depends(service)):
-    return workspace_file_response(svc, agent_id, path, inline)
-
-
-@router.delete("/agents/{agent_id}/files", status_code=204, dependencies=[Depends(require_admin)])
-def delete_file(agent_id: str, path: str, svc: AgentService = Depends(service)):
-    _call(svc.delete_file, agent_id, path)
-    return Response(status_code=204)
-
-
-@router.get("/agents/{agent_id}/chat/files/{stored}", dependencies=[Depends(require_admin)])
-def chat_file(agent_id: str, stored: str, inline: bool = False, svc: AgentService = Depends(service)):
-    _call(svc.get, agent_id)
-    return chat_file_response(agent_id, stored, inline)
-
-
-@router.websocket("/agents/{agent_id}/chat/ws")
-async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = "web"):
-    if not ws_admin(ws):
-        await ws.close(code=4401)
-        return
-    if not SESSION_RE.match(session_id):
-        await ws.close(code=4400)
-        return
-    await run_chat_socket(ws, agent_id, session_id)
 
 
 @router.get("/events", response_model=list[EventOut], dependencies=[Depends(require_admin)])
