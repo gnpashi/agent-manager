@@ -601,3 +601,77 @@ def test_real_docker_time_zone(token, monkeypatch):
     finally:
         svc.delete(agent.id)
         db.close()
+
+
+def test_real_docker_reminders_and_stop():
+    """Reminders list and cancel (only your own), and Stop cancels the task in progress."""
+    import asyncio
+
+    from app.services import chat as chat_mod
+    from app.services.agent_service import AgentError
+
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(name="it-remind", description="", provider="deepseek", model="deepseek-chat", api_key="sk-x",
+                       api_base="", telegram_token="", allow_from=[])  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+
+        def resolve(aid):
+            s2 = session_factory()()
+            try:
+                return AgentService(s2, DockerService()).chat_endpoint(aid)
+            finally:
+                s2.close()
+
+        class Browser:
+            def __init__(self):
+                self.got = []
+
+            async def send_text(self, text):
+                self.got.append(json.loads(text))
+
+        async def wait_for(b, pred, what):
+            for _ in range(80):
+                if any(pred(m) for m in b.got):
+                    return
+                await asyncio.sleep(0.1)
+            raise AssertionError(f"{what}: {b.got}")
+
+        async def run():
+            hub = chat_mod.ChatHub(resolve, DockerService)
+            b = Browser()
+            s = await hub.join(agent.id, "web-r", b)
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m1", "payload": {"content": "remind me later"}}), b)
+            await wait_for(b, lambda m: "call mom" in (m.get("payload") or {}).get("content", ""), "no reminder reply")
+
+            # Stop: a long task is cancelled; "/stop" isn't shown as the user's message.
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m2", "payload": {"content": "think slowly"}}), b)
+            await wait_for(b, lambda m: (m.get("payload") or {}).get("kind") == "thought", "task did not start")
+            await hub.from_browser(s, json.dumps({"type": "stop"}), b)
+            await wait_for(b, lambda m: (m.get("payload") or {}).get("content", "").startswith("Task stopped."), "not stopped")
+            await hub.drop_agent(agent.id)
+
+        asyncio.run(run())
+        hist = chat_mod.history(agent.id, "web-r")
+        assert not any(h["role"] == "user" and h["content"] == "/stop" for h in hist)
+
+        everything = svc.list_reminders(agent.id)
+        assert [j["id"] for j in everything] == ["later1", "other1"]  # soonest first
+        later = everything[0]
+        assert later["session_id"] == "web-r" and later["message"] == "Remind the user to call mom"
+        assert later["schedule"] == {"kind": "cron", "expr": "0 9 * * *"}
+
+        mine = lambda job: str((job.get("payload") or {}).get("to") or "").startswith("pico:web-r")  # noqa: E731
+        assert [j["id"] for j in svc.list_reminders(agent.id, mine)] == ["later1"]
+        with pytest.raises(AgentError):
+            svc.cancel_reminder(agent.id, "other1", mine)  # not yours
+        svc.cancel_reminder(agent.id, "later1", mine)
+        assert agent.status == "running"
+        assert [j["id"] for j in svc.list_reminders(agent.id)] == ["other1"]
+    finally:
+        svc.delete(agent.id)
+        db.close()

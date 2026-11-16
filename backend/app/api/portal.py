@@ -237,6 +237,42 @@ def chat_search(agent_id: str, q: str = "", user: User = Depends(owned_agent)):
     return chat.search(agent_id, q, session_prefix(user))
 
 
+@router.get("/agents/{agent_id}/chat/intro")
+def chat_intro(agent_id: str, user: User = Depends(owned_agent)):
+    from ..services import chat
+
+    return chat.get_intro(agent_id)
+
+
+def _own_job(user: User):
+    """Only the reminders this user set in their own web chat conversations."""
+    prefix = "pico:" + session_prefix(user)
+
+    def allow(job: dict) -> bool:
+        payload = job.get("payload") or {}
+        return payload.get("channel") == "pico" and str(payload.get("to") or "").startswith(prefix)
+
+    return allow
+
+
+@router.get("/agents/{agent_id}/reminders")
+def reminders(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    from .routes import _call
+
+    return _call(_svc(db).list_reminders, agent_id, _own_job(user))
+
+
+@router.delete("/agents/{agent_id}/reminders/{job_id}", status_code=204)
+async def cancel_reminder(agent_id: str, job_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    import asyncio
+
+    from .routes import _call, chat_hub
+
+    await asyncio.to_thread(_call, _svc(db).cancel_reminder, agent_id, job_id, _own_job(user))
+    await chat_hub().drop_agent(agent_id)
+    return Response(status_code=204)
+
+
 def _push_owner(user: User = Depends(current_user)) -> str:
     if user.status != UserStatus.APPROVED:
         raise HTTPException(403, "Your account isn't approved yet")

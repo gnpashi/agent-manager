@@ -94,7 +94,7 @@ a {
   white-space: pre-wrap;
 }
 .right {
-  text-align: right;
+  text-align: end;
 }
 .ok {
   color: var(--ok);
@@ -312,7 +312,7 @@ select:focus {
   font: inherit;
   padding: 0;
   cursor: pointer;
-  text-align: left;
+  text-align: start;
 }
 
 .table-card {
@@ -325,7 +325,7 @@ select:focus {
 .table th,
 .table td {
   padding: 12px 16px;
-  text-align: left;
+  text-align: start;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -338,7 +338,7 @@ select:focus {
 }
 .table th.right,
 .table td.right {
-  text-align: right;
+  text-align: end;
 }
 .table tr:last-child td {
   border-bottom: none;
@@ -492,7 +492,7 @@ tr.clickable:hover td {
 
 .steps {
   margin: 0;
-  padding-left: 18px;
+  padding-inline-start: 18px;
   color: var(--muted);
 }
 .steps li {
@@ -505,12 +505,12 @@ tr.clickable:hover td {
   overflow: hidden;
 }
 .persona-list {
-  border-right: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border);
   display: flex;
   flex-direction: column;
 }
 .persona-item {
-  text-align: left;
+  text-align: start;
   background: none;
   border: none;
   border-bottom: 1px solid var(--border);
@@ -544,13 +544,13 @@ tr.clickable:hover td {
     grid-template-columns: 1fr;
   }
   .persona-list {
-    border-right: none;
+    border-inline-end: none;
     flex-direction: row;
     overflow-x: auto;
   }
   .persona-item {
     border-bottom: none;
-    border-right: 1px solid var(--border);
+    border-inline-end: 1px solid var(--border);
     white-space: nowrap;
   }
   .persona-item .small {
@@ -575,7 +575,7 @@ tr.clickable:hover td {
   font-weight: 600;
   padding: 1px 8px;
   border-radius: 999px;
-  margin-left: 6px;
+  margin-inline-start: 6px;
   color: var(--primary);
   border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent);
 }
@@ -622,7 +622,7 @@ tr.clickable:hover td {
     font-size: 13px;
     flex-wrap: wrap;
     justify-content: flex-end;
-    margin-left: auto;
+    margin-inline-start: auto;
   }
   .topbar-right .btn.sm {
     padding: 6px 9px;
@@ -720,19 +720,19 @@ tr.clickable:hover td {
   white-space: nowrap;
 }
 .chat-head .conn {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 /* Conversations: a panel over the messages */
 .sessions-panel {
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   bottom: 0;
   width: min(380px, 100%);
   z-index: 5;
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  border-right: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border);
   box-shadow: 4px 0 16px rgba(0, 0, 0, 0.12);
 }
 .sessions-search {
@@ -782,11 +782,11 @@ tr.clickable:hover td {
   background: none;
   color: var(--text);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .session-row.hit {
-  padding-right: 12px;
+  padding-inline-end: 12px;
 }
 .session-name {
   flex: 1;
@@ -854,7 +854,7 @@ tr.clickable:hover td {
 .copy-code {
   position: absolute;
   top: 6px;
-  right: 6px;
+  inset-inline-end: 6px;
   border: 1px solid #ffffff33;
   border-radius: 6px;
   background: #ffffff14;
@@ -874,7 +874,7 @@ tr.clickable:hover td {
 .popover {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  inset-inline-end: 0;
   z-index: 20;
   width: min(300px, 86vw);
   padding: 12px;
@@ -888,7 +888,7 @@ tr.clickable:hover td {
 }
 .popover ol {
   margin: 8px 0;
-  padding-left: 20px;
+  padding-inline-start: 20px;
 }
 .chat-list {
   flex: 1;
@@ -1192,7 +1192,7 @@ tr.clickable:hover td {
   display: inline-block;
   min-width: 18px;
   padding: 0 5px;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   border-radius: 999px;
   background: var(--danger);
   color: #fff;
@@ -1231,8 +1231,8 @@ tr.clickable:hover td {
 
 .steps .step {
   margin-top: 8px;
-  padding-left: 8px;
-  border-left: 2px solid var(--border);
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--border);
 }
 .steps .step-label {
   font-weight: 600;
@@ -1249,8 +1249,8 @@ tr.clickable:hover td {
   .popover {
     position: fixed;
     top: auto;
-    left: 12px;
-    right: 12px;
+    inset-inline-start: 12px;
+    inset-inline-end: 12px;
     bottom: max(16px, env(safe-area-inset-bottom));
     width: auto;
   }
@@ -1331,7 +1331,7 @@ audio.voice {
 }
 .jump {
   position: absolute;
-  right: 14px;
+  inset-inline-end: 14px;
   bottom: 14px;
   z-index: 3;
   display: inline-flex;
@@ -1485,7 +1485,7 @@ audio.voice {
   cursor: pointer;
 }
 .seg-inline button + button {
-  border-left: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
 }
 .seg-inline button.active {
   background: var(--primary);
@@ -1508,7 +1508,7 @@ audio.voice {
 .plus-pop {
   position: absolute;
   bottom: calc(100% + 8px);
-  left: 0;
+  inset-inline-start: 0;
   z-index: 10;
   min-width: 190px;
   padding: 6px;
@@ -1529,7 +1529,7 @@ audio.voice {
   background: none;
   color: var(--text);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .plus-pop button:hover,
@@ -1541,4 +1541,106 @@ audio.voice {
   display: flex;
   justify-content: center;
   padding: 4px 0 8px;
+}
+
+/* Right-to-left (Hebrew): code and technical text stay left-to-right. */
+.md pre,
+.md code,
+.mono,
+.tool-line span {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.md pre {
+  text-align: left;
+}
+
+/* ---------- conversations panel tabs, reminders ---------- */
+.sessions-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.sessions-tabs .seg-inline {
+  flex: 1;
+}
+.reminder-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.reminder-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.reminder-text {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.link-btn {
+  justify-self: start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+/* ---------- new conversation ---------- */
+.intro {
+  display: grid;
+  gap: 12px;
+}
+.starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.starters > span {
+  flex-basis: 100%;
+}
+.starter {
+  padding: 8px 14px;
+  border: 1px solid var(--primary);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.starter:hover {
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+.intro-hint {
+  margin: 0;
+}
+/* ---------- stop, notes, error details ---------- */
+.composer .btn.stop {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.msg-note {
+  align-self: center;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.msg-system {
+  text-align: center;
+}
+.error-details {
+  font-size: 11px;
+  color: var(--muted);
+}
+.error-details summary {
+  cursor: pointer;
 }

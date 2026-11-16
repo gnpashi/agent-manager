@@ -256,6 +256,7 @@ func picoSend(c net.Conn, typ string, payload map[string]any) {
 func picoLoop(c net.Conn, r *bufio.Reader, session string) {
 	defer c.Close()
 	n := 0
+	var active chan struct{} // the "think" task in progress, closed by /stop
 	for {
 		op, data, err := wsRead(r)
 		if err != nil || op == 8 {
@@ -279,7 +280,50 @@ func picoLoop(c net.Conn, r *bufio.Reader, session string) {
 		media, _ := msg.Payload["media"].([]any)
 		n++
 		id := fmt.Sprintf("reply-%d-%d", time.Now().UnixNano(), n)
+		if strings.TrimSpace(content) == "/stop" { // PicoClaw's built-in command
+			text := "No active task to stop."
+			if active != nil {
+				close(active)
+				active = nil
+				text = "Task stopped. \"think slowly\" was canceled."
+			}
+			picoSend(c, "message.create", map[string]any{"message_id": id, "content": text})
+			picoSend(c, "typing.stop", nil)
+			continue
+		}
 		picoSend(c, "typing.start", nil)
+		if strings.Contains(content, "think slowly") {
+			// A long task that only ends when stopped (or after a minute).
+			stop := make(chan struct{})
+			active = stop
+			go func() {
+				picoSend(c, "message.create", map[string]any{"message_id": id + "-th", "content": "Working on it", "kind": "thought"})
+				select {
+				case <-stop:
+				case <-time.After(time.Minute):
+					picoSend(c, "message.create", map[string]any{"message_id": id, "content": "Finished slowly."})
+					picoSend(c, "typing.stop", nil)
+				}
+			}()
+			continue
+		}
+		if strings.Contains(content, "remind me later") {
+			job := map[string]any{"version": 1, "jobs": []map[string]any{
+				{"id": "later1", "name": "Call mom", "enabled": true,
+					"schedule": map[string]any{"kind": "cron", "expr": "0 9 * * *"},
+					"state":    map[string]any{"nextRunAtMs": time.Now().Add(time.Hour).UnixMilli()},
+					"payload":  map[string]any{"kind": "agent_turn", "message": "Remind the user to call mom", "channel": "pico", "to": "pico:" + session}},
+				{"id": "other1", "name": "Someone else's", "enabled": true,
+					"schedule": map[string]any{"kind": "at", "atMs": time.Now().Add(2 * time.Hour).UnixMilli()},
+					"payload":  map[string]any{"kind": "agent_turn", "message": "x", "channel": "pico", "to": "pico:web-other"}},
+			}}
+			b, _ := json.Marshal(job)
+			must(os.MkdirAll(filepath.Join(home, "workspace", "cron"), 0o755))
+			must(os.WriteFile(filepath.Join(home, "workspace", "cron", "jobs.json"), b, 0o644))
+			picoSend(c, "message.create", map[string]any{"message_id": id, "content": "Every day at 9 I'll remind you to call mom."})
+			picoSend(c, "typing.stop", nil)
+			continue
+		}
 		if strings.Contains(content, "remind me") {
 			// Like PicoClaw's cron tool: the job is stored in workspace/cron/jobs.json
 			// and fires later into this session (lost if nobody is connected then).

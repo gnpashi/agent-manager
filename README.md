@@ -93,6 +93,11 @@ The bot answers only the users in "Allowed Telegram users".
   - **Time:** every message shows when it was sent.
   - **Jump to the end:** when you scroll up, an arrow button takes you back down, and it says "New" if an answer arrived meanwhile.
   - **Retry / Edit:** under your last message, once the agent is done. Retry sends it again; Edit puts it back in the box (files included) to change and send. The agent keeps the earlier message in its memory.
+  - **Welcome and suggestions:** a new conversation shows a welcome message and a few suggested first messages. Set them per agent in the agent's **Settings** tab (Chat welcome); a line ending with "…" is put in the text box to finish. Without them, a short greeting and general suggestions are shown.
+  - **Stop:** while the agent works, Send becomes Stop. It sends PicoClaw's `/stop` for that conversation, which cancels the task in progress.
+  - **Reminders tab (☰ → Reminders):** the scheduled reminders and repeating tasks, in plain words ("Every day at 09:00"), with Cancel. Users see only the ones from their own conversations. Cancelling restarts the agent for a few seconds, because PicoClaw keeps its jobs in memory.
+  - **Hebrew:** the chat and the user portal are in Hebrew (right to left) or English, chosen per device in the Aa menu. The portal defaults to Hebrew, and the admin pages stay in English.
+  - **Clear errors:** technical errors are shown as a plain explanation of what to do, with the original under "Details".
   - **Scheduled messages (reminders):** PicoClaw delivers a scheduled message only to an open connection of the conversation it was set in. The manager reads each agent's `workspace/cron/jobs.json` every minute and keeps those conversations connected, so a reminder is saved in the chat and sent as a push notification even when no chat page is open. Telegram reminders never needed this.
   - **Offline:** messages written without a connection wait ("Waiting for connection…"), also across a reload, and are sent in order when the connection is back.
   - **Images:** tap an image to see it full screen; tap again to zoom, or download it.

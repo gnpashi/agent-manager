@@ -762,6 +762,39 @@ async def chat_delete(agent_id: str, session_id: str, db: Session = Depends(get_
     return Response(status_code=204)
 
 
+class IntroIn(BaseModel):
+    welcome: str = ""
+    starters: list[str] = []
+
+
+@router.get("/agents/{agent_id}/chat/intro", dependencies=[Depends(require_admin)])
+def chat_intro(agent_id: str, svc: AgentService = Depends(service)):
+    from ..services import chat
+
+    _call(svc.get, agent_id)
+    return chat.get_intro(agent_id)
+
+
+@router.put("/agents/{agent_id}/chat/intro", dependencies=[Depends(require_admin)])
+def put_chat_intro(agent_id: str, body: IntroIn, svc: AgentService = Depends(service)):
+    from ..services import chat
+
+    _call(svc.get, agent_id)
+    return chat.save_intro(agent_id, body.welcome, body.starters)
+
+
+@router.get("/agents/{agent_id}/reminders", dependencies=[Depends(require_admin)])
+def reminders(agent_id: str, svc: AgentService = Depends(service)):
+    return _call(svc.list_reminders, agent_id)
+
+
+@router.delete("/agents/{agent_id}/reminders/{job_id}", status_code=204, dependencies=[Depends(require_admin)])
+async def cancel_reminder(agent_id: str, job_id: str, db: Session = Depends(get_db)):
+    await asyncio.to_thread(_call, AgentService(db, docker_service()).cancel_reminder, agent_id, job_id)
+    await chat_hub().drop_agent(agent_id)  # it restarted; open chats reconnect
+    return Response(status_code=204)
+
+
 @router.get("/agents/{agent_id}/chat/search", dependencies=[Depends(require_admin)])
 def chat_search(agent_id: str, q: str = "", svc: AgentService = Depends(service)):
     from ..services import chat

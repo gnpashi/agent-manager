@@ -3,6 +3,8 @@ import { ApiError, BASE } from "../api";
 import { DisplayButton, ErrorBox, Field, InstallButton } from "../components";
 import Chat, { ChatAgent } from "../pages/Chat";
 import { Icon } from "../icons";
+import { t } from "../i18n";
+import { friendly } from "../friendly";
 
 type Me = {
   email: string;
@@ -67,20 +69,20 @@ export default function PortalApp() {
           <DisplayButton />
           <span className="muted hide-phone">{me.email}</span>
           <button className="btn ghost sm" onClick={logout}>
-            Log out
+            {t("Log out")}
           </button>
         </div>
       </header>
       <main className="portal-main">
         {me.status === "pending" ? (
-          <Notice title="Thanks for signing up!" refresh={refresh}>
-            Your account is waiting for approval. This page will update by itself once you're approved.
+          <Notice title={t("Thanks for signing up!")} refresh={refresh}>
+            {t("Your account is waiting for approval. This page will update by itself once you're approved.")}
           </Notice>
         ) : me.status === "disabled" ? (
-          <Notice title="Account disabled">This account has been disabled.</Notice>
+          <Notice title={t("Account disabled")}>{t("This account has been disabled.")}</Notice>
         ) : !me.agent ? (
-          <Notice title="You're approved" refresh={refresh}>
-            Your assistant is being set up. This page will update by itself when it's ready.
+          <Notice title={t("You're approved")} refresh={refresh}>
+            {t("Your assistant is being set up. This page will update by itself when it's ready.")}
           </Notice>
         ) : (
           <Chat agent={me.agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
@@ -97,7 +99,7 @@ function Notice({ title, children, refresh }: { title: string; children: React.R
       <p className="muted">{children}</p>
       {refresh && (
         <button className="btn" onClick={refresh}>
-          Check now
+          {t("Check now")}
         </button>
       )}
     </div>
@@ -118,10 +120,10 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
     e.preventDefault();
     setError(null);
     setInfo(null);
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email.trim())) return setError("Enter a valid email address.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email.trim())) return setError(t("Enter a valid email address."));
     if (mode === "signup") {
-      if (password.length < 8) return setError("Use a password of at least 8 characters.");
-      if (password !== password2) return setError("The passwords don't match.");
+      if (password.length < 8) return setError(t("Use a password of at least 8 characters."));
+      if (password !== password2) return setError(t("The passwords don't match."));
     }
     setBusy(true);
     try {
@@ -130,7 +132,9 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
       }
       onLoggedIn(await call<Me>("POST", "/login", { email: email.trim(), password }));
     } catch (err) {
-      setError((err as Error).message);
+      // Messages from the server, in the user's language when we know them.
+      const msg = (err as Error).message;
+      setError(t(msg) !== msg ? t(msg) : /fetch|network/i.test(msg) ? friendly(msg) : msg);
     } finally {
       setBusy(false);
     }
@@ -144,21 +148,21 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
         </h1>
         <div className="seg">
           <button type="button" className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>
-            Log in
+            {t("Log in")}
           </button>
           <button type="button" className={mode === "signup" ? "active" : ""} onClick={() => setMode("signup")}>
-            Create account
+            {t("Create account")}
           </button>
         </div>
         {mode === "signup" && (
-          <Field label="Your name">
+          <Field label={t("Your name (optional)")}>
             <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
           </Field>
         )}
-        <Field label="Email">
+        <Field label={t("Email")}>
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" autoCapitalize="none" />
         </Field>
-        <Field label="Password" hint={mode === "signup" ? "At least 8 characters." : undefined}>
+        <Field label={t("Password")} hint={mode === "signup" ? t("At least 8 characters") : undefined}>
           <input
             type="password"
             value={password}
@@ -167,16 +171,16 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
           />
         </Field>
         {mode === "signup" && (
-          <Field label="Repeat password">
+          <Field label={t("Repeat password")}>
             <input type="password" value={password2} onChange={(e) => setPassword2(e.target.value)} autoComplete="new-password" />
           </Field>
         )}
         <ErrorBox error={error} />
         {info && <div className="info">{info}</div>}
         <button className="btn primary block" disabled={busy}>
-          {busy ? "…" : mode === "signup" ? "Create account" : "Log in"}
+          {busy ? "…" : mode === "signup" ? t("Create account") : t("Log in")}
         </button>
-        {mode === "signup" && <p className="muted small">New accounts are approved by the administrator before they can chat.</p>}
+        {mode === "signup" && <p className="muted small">{t("New accounts are approved by the administrator before they can chat.")}</p>}
       </form>
     </div>
   );

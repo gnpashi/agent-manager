@@ -655,6 +655,62 @@ Maintained by Agent Manager. Do not edit.
                 out[agent.id] = sids
         return out
 
+    def list_reminders(self, agent_id: str, allow=lambda job: True) -> list[dict]:
+        """The agent's scheduled jobs (reminders, repeating tasks), soonest first."""
+        import json
+
+        agent = self.get(agent_id)
+        if not agent.container_id:
+            return []
+        raw = self.docker.read_file(agent.container_id, self.CRON_STORE)
+        try:
+            jobs = (json.loads(raw).get("jobs") or []) if raw else []
+        except ValueError:
+            return []
+        out = []
+        for job in jobs:
+            if not isinstance(job, dict) or not allow(job):
+                continue
+            payload = job.get("payload") or {}
+            to = str(payload.get("to") or "")
+            out.append({
+                "id": str(job.get("id") or ""),
+                "name": str(job.get("name") or ""),
+                "message": str(payload.get("message") or payload.get("command") or ""),
+                "enabled": bool(job.get("enabled")),
+                "schedule": job.get("schedule") or {},
+                "next_run_ms": (job.get("state") or {}).get("nextRunAtMs"),
+                "channel": str(payload.get("channel") or ""),
+                "session_id": to[len("pico:"):] if to.startswith("pico:") else "",
+            })  # fmt: skip
+        return sorted(out, key=lambda j: j["next_run_ms"] or 2**62)
+
+    def cancel_reminder(self, agent_id: str, job_id: str, allow=lambda job: True) -> None:
+        """PicoClaw keeps its jobs in memory and writes them to the file, so the
+        job is removed while the agent is stopped (a few seconds)."""
+        import json
+
+        agent = self.get(agent_id)
+        cid = self._require_container(agent)
+        raw = self.docker.read_file(cid, self.CRON_STORE)
+        store = json.loads(raw) if raw else {}
+        jobs = store.get("jobs") or []
+        keep = [j for j in jobs if not (isinstance(j, dict) and str(j.get("id")) == job_id and allow(j))]
+        if len(keep) == len(jobs):
+            raise AgentError("Reminder not found", 404)
+        was_running = agent.status != AgentStatus.STOPPED
+        if was_running:
+            self.docker.stop(cid)
+        try:
+            store["jobs"] = keep
+            self.docker.write_files(cid, {"workspace/cron/jobs.json": json.dumps(store, ensure_ascii=False, indent=2).encode()})
+            _event(self.db, agent, "reminder_cancelled", job_id)
+            self.db.commit()
+        finally:
+            if was_running:
+                self.docker.start(cid)
+                self._await_health(agent, "restarted")
+
     # ---------- local time ----------
     TIME_SKILL = "workspace/skills/local-time/SKILL.md"
 

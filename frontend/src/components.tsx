@@ -3,6 +3,7 @@ import { Agent } from "./api";
 import { useInstall } from "./pwa";
 import { Display, TextSize, Theme, loadDisplay, saveDisplay } from "./display";
 import { Icon } from "./icons";
+import { t } from "./i18n";
 
 export function StatusBadge({ status }: { status: Agent["status"] }) {
   return (
@@ -105,23 +106,19 @@ export function InstallButton() {
   if (!mode) return null;
   return (
     <span className="install">
-      <button className="btn ghost sm" onClick={() => (mode === "prompt" ? install() : setHelp((h) => !h))} title="Install as an app">
-        <Icon name="install" /> <span className="hide-phone">Install app</span>
+      <button className="btn ghost sm" onClick={() => (mode === "prompt" ? install() : setHelp((h) => !h))} title={t("Install as an app")}>
+        <Icon name="install" /> <span className="hide-phone">{t("Install app")}</span>
       </button>
       {help && (
         <div className="popover" role="dialog">
-          <strong>Add to your Home Screen</strong>
+          <strong>{t("Add to your Home Screen")}</strong>
           <ol>
-            <li>
-              Tap the <b>Share</b> button in Safari (the square with an arrow pointing up).
-            </li>
-            <li>
-              Choose <b>Add to Home Screen</b>.
-            </li>
-            <li>Open it from the new icon. Notifications work only from there.</li>
+            <li>{t("Tap the Share button in Safari (the square with an arrow pointing up).")}</li>
+            <li>{t("Choose Add to Home Screen.")}</li>
+            <li>{t("Open it from the new icon. Notifications work only from there.")}</li>
           </ol>
           <button className="btn sm" onClick={() => setHelp(false)}>
-            Got it
+            {t("Got it")}
           </button>
         </div>
       )}
@@ -130,9 +127,9 @@ export function InstallButton() {
 }
 
 const THEMES: [Theme, string][] = [
-  ["system", "Auto"],
-  ["light", "Light"],
-  ["dark", "Dark"],
+  ["system", t("Auto")],
+  ["light", t("Light")],
+  ["dark", t("Dark")],
 ];
 const SIZES: [TextSize, string][] = [
   ["small", "S"],
@@ -161,17 +158,18 @@ export function DisplayButton() {
     const next = { ...d, ...patch };
     setD(next);
     saveDisplay(next);
+    if (patch.lang && patch.lang !== d.lang) location.reload(); // texts are chosen at load
   };
   return (
     <span className="install" ref={ref}>
-      <button className="btn ghost sm" onClick={() => setOpen((o) => !o)} title="Display: theme and text size" aria-label="Display settings" aria-expanded={open}>
+      <button className="btn ghost sm" onClick={() => setOpen((o) => !o)} title={t("Display: theme and text size")} aria-label={t("Display: theme and text size")} aria-expanded={open}>
         <Icon name="display" />
       </button>
       {open && (
         <div className="popover display-pop" role="dialog" aria-label="Display">
           <div className="display-row">
-            <span className="muted small">Theme</span>
-            <div className="seg-inline" role="radiogroup" aria-label="Theme">
+            <span className="muted small">{t("Theme")}</span>
+            <div className="seg-inline" role="radiogroup" aria-label={t("Theme")}>
               {THEMES.map(([v, label]) => (
                 <button key={v} role="radio" aria-checked={d.theme === v} className={d.theme === v ? "active" : ""} onClick={() => set({ theme: v })}>
                   {v === "light" ? <Icon name="sun" size={15} /> : v === "dark" ? <Icon name="moon" size={15} /> : null} {label}
@@ -180,10 +178,25 @@ export function DisplayButton() {
             </div>
           </div>
           <div className="display-row">
-            <span className="muted small">Chat text</span>
-            <div className="seg-inline" role="radiogroup" aria-label="Text size">
+            <span className="muted small">{t("Chat text")}</span>
+            <div className="seg-inline" role="radiogroup" aria-label={t("Chat text")}>
               {SIZES.map(([v, label]) => (
                 <button key={v} role="radio" aria-checked={d.text === v} className={d.text === v ? "active" : ""} onClick={() => set({ text: v })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="display-row">
+            <span className="muted small">{t("Language")}</span>
+            <div className="seg-inline" role="radiogroup" aria-label={t("Language")}>
+              {(
+                [
+                  ["he", "עברית"],
+                  ["en", "English"],
+                ] as const
+              ).map(([v, label]) => (
+                <button key={v} role="radio" aria-checked={d.lang === v} className={d.lang === v ? "active" : ""} onClick={() => set({ lang: v })}>
                   {label}
                 </button>
               ))}

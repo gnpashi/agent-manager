@@ -105,6 +105,17 @@ export type ChatMessage = {
   queued?: boolean; // written offline, waiting to be sent
 };
 export type ChatSession = { session_id: string; title: string; updated_at: string; messages: number; renamed?: boolean };
+export type ChatIntro = { welcome: string; starters: string[] };
+export type Reminder = {
+  id: string;
+  name: string;
+  message: string;
+  enabled: boolean;
+  schedule: { kind?: string; atMs?: number; everyMs?: number; expr?: string; tz?: string };
+  next_run_ms: number | null;
+  channel: string;
+  session_id: string;
+};
 export type ChatSearchHit = { session_id: string; title: string; message_id: string; role: string; snippet: string; created_at: string };
 export type Uploaded = { path: string; name: string; size: number; content_type: string };
 export type WorkspaceFile = { path: string; size: number; modified: number };
@@ -181,6 +192,10 @@ export const api = {
     request<void>("PATCH", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`, { title }),
   deleteChat: (id: string, session: string) => request<void>("DELETE", `/agents/${id}/chat/sessions/${encodeURIComponent(session)}`),
   searchChat: (id: string, q: string) => request<ChatSearchHit[]>("GET", `/agents/${id}/chat/search?q=${encodeURIComponent(q)}`),
+  chatIntro: (id: string) => request<ChatIntro>("GET", `/agents/${id}/chat/intro`),
+  saveChatIntro: (id: string, body: ChatIntro) => request<ChatIntro>("PUT", `/agents/${id}/chat/intro`, body),
+  reminders: (id: string) => request<Reminder[]>("GET", `/agents/${id}/reminders`),
+  cancelReminder: (id: string, jobId: string) => request<void>("DELETE", `/agents/${id}/reminders/${encodeURIComponent(jobId)}`),
   voiceStatus: () => request<{ enabled: boolean }>("GET", "/voice/status"),
   voiceMessage: async (id: string, audio: Blob) => {
     const res = await fetch(`${BASE}/api/agents/${id}/chat/voice`, {

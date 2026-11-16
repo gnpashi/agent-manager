@@ -292,3 +292,42 @@ def test_long_conversations_load_in_pages_and_list_fast():
         assert len(s) == 6 and s[0]["session_id"] != "web-long"  # newest first
     finally:
         chat.delete_agent_chat("agent-long")
+
+
+def test_chat_intro_and_portal_reminders(env, token):  # noqa: F811
+    admin, user, fake = env
+    aid = admin.post("/api/agents", json=_body(token, name="dana-bot"), headers=H).json()["id"]
+    assert admin.get(f"/api/agents/{aid}/chat/intro").json() == {"welcome": "", "starters": []}
+    r = admin.put(f"/api/agents/{aid}/chat/intro", headers=H,
+                  json={"welcome": "שלום! אני העוזר של דנה.", "starters": ["  מה אתה יודע לעשות? ", "", "תזכיר לי מחר ל…"] + [f"s{i}" for i in range(9)]})  # fmt: skip
+    assert r.json()["starters"][:2] == ["מה אתה יודע לעשות?", "תזכיר לי מחר ל…"] and len(r.json()["starters"]) == 6
+
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    _login(user)
+    assert user.get(f"/api/agents/{aid}/chat/intro").status_code == 404  # not approved yet
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_id": aid}, headers=H)
+    prefix = user.get("/api/portal/me").json()["session_prefix"]
+    assert user.get(f"/api/agents/{aid}/chat/intro").json()["welcome"] == "שלום! אני העוזר של דנה."
+    assert user.put(f"/api/agents/{aid}/chat/intro", json={"welcome": "x"}, headers=H).status_code == 405  # admin only
+
+    # Reminders: users see and cancel only the ones from their own conversations.
+    from app.db import session_factory
+    from app.models import Agent
+
+    db = session_factory()()
+    cid = db.get(Agent, aid).container_id
+    db.close()
+    jobs = {"version": 1, "jobs": [
+        {"id": "mine", "name": "Call mom", "enabled": True, "schedule": {"kind": "at", "atMs": 2}, "state": {"nextRunAtMs": 2},
+         "payload": {"kind": "agent_turn", "message": "m", "channel": "pico", "to": f"pico:{prefix}main"}},
+        {"id": "admins", "name": "Backup", "enabled": True, "schedule": {"kind": "at", "atMs": 1}, "state": {"nextRunAtMs": 1},
+         "payload": {"kind": "agent_turn", "message": "b", "channel": "pico", "to": "pico:web"}},
+    ]}  # fmt: skip
+    fake.write_file(cid, "/root/.picoclaw/workspace/cron/jobs.json", json.dumps(jobs).encode())
+    assert [j["id"] for j in admin.get(f"/api/agents/{aid}/reminders").json()] == ["admins", "mine"]
+    mine = user.get(f"/api/agents/{aid}/reminders").json()
+    assert [(j["id"], j["session_id"]) for j in mine] == [("mine", f"{prefix}main")]
+    assert user.delete(f"/api/agents/{aid}/reminders/admins", headers=H).status_code == 404
+    assert user.delete(f"/api/agents/{aid}/reminders/mine", headers=H).status_code == 204
+    assert [j["id"] for j in admin.get(f"/api/agents/{aid}/reminders").json()] == ["admins"]

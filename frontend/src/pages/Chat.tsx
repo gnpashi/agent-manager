@@ -1,9 +1,11 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Agent, BASE, ChatAttachment, ChatMessage, ChatSearchHit, ChatSession, Uploaded, api, fmtBytes } from "../api";
+import { Agent, BASE, ChatAttachment, ChatIntro, ChatMessage, ChatSearchHit, ChatSession, Reminder, Uploaded, api, fmtBytes } from "../api";
 import { ErrorBox } from "../components";
 import { Icon } from "../icons";
+import { locale, t } from "../i18n";
+import { friendly } from "../friendly";
 import { PushState, disablePush, enablePush, pushState } from "../pwa";
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
@@ -40,11 +42,11 @@ function msgTime(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
   const today = new Date();
   if (d.toDateString() === today.toDateString()) return time;
-  if (today.getTime() - d.getTime() < 6 * 86_400_000) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
+  if (today.getTime() - d.getTime() < 6 * 86_400_000) return `${d.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
+  return `${d.toLocaleDateString(locale, { day: "numeric", month: "short" })}, ${time}`;
 }
 
 // Messages written while offline wait here (per conversation) and are sent
@@ -180,6 +182,10 @@ export default function Chat({
   const [unseen, setUnseen] = useState(false);
   const seenCount = useRef(0);
   const [hasMore, setHasMore] = useState(false);
+  const [intro, setIntro] = useState<ChatIntro | null>(null);
+  useEffect(() => {
+    api.chatIntro(agent.id).then(setIntro).catch(() => setIntro({ welcome: "", starters: [] }));
+  }, [agent.id]);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const restoreScroll = useRef<{ height: number; top: number } | null>(null);
   const refreshRef = useRef<() => void>(() => {});
@@ -234,7 +240,7 @@ export default function Chat({
         const queued = loadOutbox(agent.id, sessionId).filter((q) => !h.some((m) => m.message_id === q.id));
         setMessages([...h, ...queued.map((q) => ({ ...q.message, pending: true, queued: true }))]);
       })
-      .catch((e) => !cancelled && setError(e.message));
+      .catch((e) => !cancelled && setError(friendly(e.message)));
     // What arrived while this page was asleep (phone locked, app in the
     // background: the connection was closed) is fetched again.
     const refreshLatest = () =>
@@ -439,7 +445,7 @@ export default function Chat({
         return [...older.filter((m) => !have.has(m.message_id)), ...list];
       });
     } catch (e) {
-      setError((e as Error).message);
+      setError(friendly((e as Error).message));
     } finally {
       setLoadingOlder(false);
     }
@@ -472,7 +478,7 @@ export default function Chat({
       }
       const key = `${file.name}-${file.size}-${Math.random()}`;
       if (file.size > MAX_UPLOAD) {
-        setPending((p) => [...p, { key, file, status: "error", error: "Larger than 25 MB" }]);
+        setPending((p) => [...p, { key, file, status: "error", error: t("Larger than 25 MB") }]);
         continue;
       }
       const preview = IMAGE_TYPES.includes(file.type) ? URL.createObjectURL(file) : undefined;
@@ -480,7 +486,7 @@ export default function Chat({
       api
         .uploadFile(agent.id, file)
         .then((result) => setPending((p) => p.map((x) => (x.key === key ? { ...x, status: "done", result } : x))))
-        .catch((e) => setPending((p) => p.map((x) => (x.key === key ? { ...x, status: "error", error: e.message } : x))));
+        .catch((e) => setPending((p) => p.map((x) => (x.key === key ? { ...x, status: "error", error: friendly(e.message) } : x))));
     }
   }
 
@@ -572,7 +578,7 @@ export default function Chat({
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
-      setError("Microphone access was denied. Allow it in the browser's site settings to send voice messages.");
+      setError(t("Microphone access was denied. Allow it in the browser's site settings to send voice messages."));
       return;
     }
     const mime = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"].find((m) => MediaRecorder.isTypeSupported(m));
@@ -585,7 +591,7 @@ export default function Chat({
       setRecStart(null);
       recorder.current = null;
       if (discard.current) return;
-      if (Date.now() - started < 700) return setError("Hold on a little longer: that recording was too short.");
+      if (Date.now() - started < 700) return setError(t("Hold on a little longer: that recording was too short."));
       void sendVoice(new Blob(chunks, { type: (r.mimeType || mime || "audio/webm").split(";")[0] }));
     };
     recorder.current = r;
@@ -629,6 +635,33 @@ export default function Chat({
     }
   }
 
+  /** A suggested first message: sent as is, or put in the box to finish
+   *  when it ends with "…". */
+  function pickStarter(textValue: string) {
+    const open = /(…|\.\.\.)\s*$/.test(textValue);
+    if (open) {
+      setText(textValue.replace(/(…|\.\.\.)\s*$/, ""));
+      requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus();
+        fitHeight(ta);
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
+      return;
+    }
+    const id = newMessageId();
+    const message: ChatMessage = { message_id: id, role: "user", kind: "", content: textValue, pending: true, created_at: new Date().toISOString(), attachments: [] };
+    stick.current = true;
+    setMessages((list) => [...list, message]);
+    deliver(id, { content: textValue, files: [] }, message);
+  }
+
+  function stopTask() {
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
+  }
+
   function send() {
     if (!canSend) return;
     const id = newMessageId();
@@ -669,7 +702,7 @@ export default function Chat({
   if (!agent.chat_enabled && !onEnable) {
     return (
       <div className="card empty">
-        <p className="muted">Chat isn't available for {agent.name} yet. Please check back later.</p>
+        <p className="muted">{t("Chat isn't available for {name} yet. Please check back later.", { name: agent.name })}</p>
       </div>
     );
   }
@@ -705,7 +738,7 @@ export default function Chat({
   if (!running) {
     return (
       <div className="card empty">
-        <p className="muted">The agent is {agent.status}. Start it to chat.</p>
+        <p className="muted">{onEnable ? `The agent is ${agent.status}. Start it to chat.` : t("The assistant isn't running right now. Try again later.")}</p>
       </div>
     );
   }
@@ -713,7 +746,7 @@ export default function Chat({
   const firstUser = messages.find((m) => m.role === "user" && m.content.trim())?.content.trim().split("\n")[0].slice(0, 60);
   const sessionOptions = sessions.some((s) => s.session_id === sessionId)
     ? sessions
-    : [{ session_id: sessionId, title: firstUser || "New conversation", updated_at: "", messages: messages.length }, ...sessions];
+    : [{ session_id: sessionId, title: firstUser || t("New conversation"), updated_at: "", messages: messages.length }, ...sessions];
 
   return (
     <div
@@ -740,16 +773,16 @@ export default function Chat({
       }}
     >
       <div className="chat-head" ref={headRef}>
-        <button className="btn sm chat-title" onClick={() => setPanel((v) => !v)} aria-expanded={panel} title="Conversations: switch, search, rename, delete">
+        <button className="btn sm chat-title" onClick={() => setPanel((v) => !v)} aria-expanded={panel} title={t("Conversations: switch, search, rename, delete")}>
           <Icon name="menu" />
           <span className="chat-title-text">{sessionTitle(sessionOptions.find((s) => s.session_id === sessionId))}</span>
         </button>
-        <button className="btn sm" onClick={() => setSessionId(newSessionId())} title="Start a new conversation (the agent starts without this conversation's context)">
-          + New<span className="hide-phone">chat</span>
+        <button className="btn sm" onClick={() => setSessionId(newSessionId())} title={t("Start a new conversation (the agent starts without this conversation's context)")}>
+          {t("+ New")}<span className="hide-phone">{t("chat")}</span>
         </button>
-        <span className={`small conn ${connected ? "ok" : "muted"}`} title={reason || "Connected"}>
+        <span className={`small conn ${connected ? "ok" : "muted"}`} title={reason || t("Online")}>
           {connected ? "●" : "○"}
-          <span className="hide-phone"> {connected ? "Connected" : reason || "Connecting…"}</span>
+          <span className="hide-phone"> {connected ? t("Online") : reason ? friendly(reason) : t("Connecting…")}</span>
         </span>
         <NotifyButton />
       </div>
@@ -765,6 +798,7 @@ export default function Chat({
             if (mid) setFocusId(mid);
             if (sid !== sessionId) setSessionId(sid);
           }}
+          canOpen={(sid) => sid === defaultSession || sid.startsWith(sessionPrefix)}
           onChanged={loadSessions}
           onDeleted={(sid) => {
             loadSessions();
@@ -792,16 +826,11 @@ export default function Chat({
         {hasMore && (
           <div className="load-older">
             <button className="btn sm ghost" onClick={loadOlder} disabled={loadingOlder}>
-              {loadingOlder ? "Loading…" : "Load earlier messages"}
+              {loadingOlder ? t("Loading…") : t("Load earlier messages")}
             </button>
           </div>
         )}
-        {messages.length === 0 && (
-          <div className="chat-empty muted">
-            Say hello to <strong>{agent.name}</strong>. Use <Icon name="plus" size={15} className="icon inline" /> to attach files or record a voice message. You can
-            also drag files here or paste an image.
-          </div>
-        )}
+        {messages.length === 0 && !hasMore && intro && <Intro name={agent.name} intro={intro} onPick={pickStarter} />}
         {items.map((it) =>
           it.type === "steps" ? (
             <Steps key={it.key} steps={it.steps} />
@@ -825,9 +854,9 @@ export default function Chat({
         )}
       </div>
       {!atBottom && (
-        <button className={`jump ${unseen ? "unseen" : ""}`} onClick={jumpToBottom} aria-label={unseen ? "New messages: jump to the end" : "Jump to the end"}>
+        <button className={`jump ${unseen ? "unseen" : ""}`} onClick={jumpToBottom} aria-label={unseen ? t("New messages: jump to the end") : t("Jump to the end")}>
           <Icon name="arrowDown" />
-          {unseen && <span className="jump-label">New</span>}
+          {unseen && <span className="jump-label">{t("New")}</span>}
         </button>
       )}
       </div>
@@ -842,7 +871,7 @@ export default function Chat({
               <span className="muted small">
                 {p.status === "uploading" ? "uploading…" : p.status === "error" ? p.error : fmtBytes(p.result?.size ?? p.file.size)}
               </span>
-              <button className="chip-x" onClick={() => setPending((list) => list.filter((x) => x.key !== p.key))} aria-label="Remove">
+              <button className="chip-x" onClick={() => setPending((list) => list.filter((x) => x.key !== p.key))} aria-label={t("Remove")}>
                 <Icon name="close" size={14} />
               </button>
             </span>
@@ -853,23 +882,23 @@ export default function Chat({
       {failedVoice && (
         <div className="voice-failed">
           <span>
-            <Icon name="mic" size={15} className="icon inline" /> Voice message not sent: {failedVoice.error}
+            <Icon name="mic" size={15} className="icon inline" /> {t("Voice message not sent: {error}", { error: friendly(failedVoice.error) })}
           </span>
           <button className="btn sm" onClick={() => sendVoice(failedVoice.blob)}>
-            Try again
+            {t("Try again")}
           </button>
           <button className="btn sm ghost" onClick={() => setFailedVoice(null)}>
-            Discard
+            {t("Discard")}
           </button>
         </div>
       )}
       {recStart !== null ? (
         <div className="composer recording">
-          <button className="btn" onClick={() => stopRecording(false)} title="Cancel" aria-label="Cancel recording">
+          <button className="btn" onClick={() => stopRecording(false)} title={t("Cancel recording")} aria-label={t("Cancel recording")}>
             <Icon name="close" />
           </button>
           <span className="rec-indicator" aria-live="polite">
-            <span className="rec-dot" /> Recording… {fmtDuration(now - recStart)}
+            <span className="rec-dot" /> {t("Recording…")} {fmtDuration(now - recStart)}
             <span className="muted small"> / {fmtDuration(MAX_RECORDING_MS)}</span>
           </span>
           <button className="btn primary" onClick={() => stopRecording(true)}>
@@ -897,7 +926,7 @@ export default function Chat({
           value={text}
           dir="auto"
           rows={1}
-          placeholder={connected ? `Message ${agent.name}…` : "Offline: messages are sent when you're back online"}
+          placeholder={connected ? t("Message {name}…", { name: agent.name }) : t("Offline: messages are sent when you're back online")}
           onChange={(e) => {
             setText(e.target.value);
             fitHeight(e.currentTarget);
@@ -921,6 +950,11 @@ export default function Chat({
             }
           }}
         />
+        {(typing || awaiting) && connected && !text.trim() && ready.length === 0 ? (
+          <button className="btn stop" onClick={stopTask} title={t("Stop the current task")} aria-label={t("Stop the current task")}>
+            <Icon name="stop" size={16} /> {t("Stop")}
+          </button>
+        ) : (
         <button
           className="btn primary"
           onClick={send}
@@ -930,8 +964,9 @@ export default function Chat({
           onMouseDown={(e) => e.preventDefault()}
           disabled={!canSend}
         >
-          {uploading ? "…" : "Send"}
+          {uploading ? "…" : t("Send")}
         </button>
+        )}
       </div>
       )}
       <ErrorBox error={error} />
@@ -976,16 +1011,16 @@ function groupTurns(messages: ChatMessage[], typing: boolean, serverWorking = fa
 
 const Steps = memo(function Steps({ steps }: { steps: ChatMessage[] }) {
   const tools = steps.filter((s) => s.kind === "tool_calls").length;
-  const label = [steps.some((s) => s.kind === "thought") && "thinking", tools && `${tools} tool call${tools > 1 ? "s" : ""}`]
+  const label = [steps.some((s) => s.kind === "thought") && t("thinking"), tools && t(tools > 1 ? "{n} tool calls" : "{n} tool call", { n: tools })]
     .filter(Boolean)
     .join(" · ");
   return (
     <div className="msg agent">
       <details className="msg-meta steps">
-        <summary>Show steps ({label})</summary>
+        <summary>{t("Show steps ({label})", { label })}</summary>
         {steps.map((s) => (
           <div key={s.message_id} className={`step step-${s.kind}`}>
-            <div className="step-label">{s.kind === "thought" ? "Thinking" : "Tools"}</div>
+            <div className="step-label">{s.kind === "thought" ? t("Thinking") : t("Tools")}</div>
             {s.kind === "tool_calls" ? (
               (s.content || "—").split("\n").map((line, i) => (
                 <div key={i} className="small tool-line" dir="auto">
@@ -1009,17 +1044,19 @@ type MessageActions = { resend: (m: ChatMessage) => void; edit: (m: ChatMessage)
 // Memoized: a new message re-renders only itself, not the whole conversation.
 const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
   const html = useMemo(() => (m.role === "agent" && m.content ? renderMarkdown(m.content) : ""), [m.role, m.content]);
-  if (m.role === "system") return <div className="msg-system">{m.content}</div>;
-  if (m.kind === "thought" || m.kind === "tool_calls") {
+  if (m.role === "system")
     return (
-      <div className="msg agent">
-        <details className="msg-meta">
-          <summary>{m.kind === "thought" ? "Thinking" : "Used tools"}</summary>
-          <div className="small pre-wrap">{m.content}</div>
+      <div className="msg-system">
+        {friendly(m.content)}
+        <details className="error-details">
+          <summary>{t("Details")}</summary>
+          <span dir="ltr">{m.content}</span>
         </details>
       </div>
     );
-  }
+  // PicoClaw's answers to Stop.
+  if (m.role === "agent" && /^Task stopped\./.test(m.content)) return <div className="msg-note">{t("Stopped.")}</div>;
+  if (m.role === "agent" && m.content === "No active task to stop.") return <div className="msg-note">{t("Nothing to stop.")}</div>;
   const placeholder = m.role === "agent" && (m.content === "…" || m.content === "") && !m.attachments?.length;
   // A voice message: the player first, its transcription under it.
   const voice = (m.attachments ?? []).filter(isAudio);
@@ -1056,21 +1093,21 @@ const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?
       <div className="msg-foot">
         {m.queued ? (
           <span className="queued">
-            <Icon name="clock" size={13} /> Waiting for connection…
+            <Icon name="clock" size={13} /> {t("Waiting for connection…")}
           </span>
         ) : m.pending && voice.length > 0 && !m.content ? (
-          <span>Transcribing…</span>
+          <span>{t("Transcribing…")}</span>
         ) : (
-          <span title={m.created_at ? new Date(m.created_at).toLocaleString() : undefined}>{msgTime(m.created_at)}</span>
+          <span title={m.created_at ? new Date(m.created_at).toLocaleString(locale) : undefined}>{msgTime(m.created_at)}</span>
         )}
         {actions && (
           <>
-            <button type="button" className="msg-copy" onClick={() => actions.resend(m)} title="Send this message again">
-              <Icon name="retry" size={13} /> Retry
+            <button type="button" className="msg-copy" onClick={() => actions.resend(m)} title={t("Send this message again")}>
+              <Icon name="retry" size={13} /> {t("Retry")}
             </button>
             {voice.length === 0 && (
-              <button type="button" className="msg-copy" onClick={() => actions.edit(m)} title="Change this message and send it again">
-                <Icon name="edit" size={13} /> Edit
+              <button type="button" className="msg-copy" onClick={() => actions.edit(m)} title={t("Change this message and send it again")}>
+                <Icon name="edit" size={13} /> {t("Edit")}
               </button>
             )}
           </>
@@ -1093,7 +1130,7 @@ function Markdown({ html }: { html: string }) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "copy-code";
-      btn.textContent = "Copy";
+      btn.textContent = t("Copy");
       wrap.appendChild(btn);
     });
   }, [html]);
@@ -1112,23 +1149,23 @@ function Markdown({ html }: { html: string }) {
         const btn = target.closest(".copy-code");
         if (!btn) return;
         const code = btn.parentElement?.querySelector("pre")?.innerText ?? "";
-        btn.textContent = (await copyText(code)) ? "Copied" : "Couldn't copy";
-        setTimeout(() => (btn.textContent = "Copy"), 1500);
+        btn.textContent = (await copyText(code)) ? t("Copied") : t("Couldn't copy");
+        setTimeout(() => (btn.textContent = t("Copy")), 1500);
       }}
     />
   );
 }
 
 const sessionTitle = (s?: ChatSession) =>
-  s?.title || (s?.messages ? `Conversation (${s.messages} messages)` : "New conversation");
+  s?.title || (s?.messages ? t("Conversation ({n} messages)", { n: s.messages }) : t("New conversation"));
 
 function when(iso: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   const days = Math.floor((Date.now() - d.getTime()) / 86_400_000);
-  if (days < 1 && d.getDate() === new Date().getDate()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
-  return d.toLocaleDateString([], { day: "numeric", month: "short" });
+  if (days < 1 && d.getDate() === new Date().getDate()) return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  if (days < 7) return d.toLocaleDateString(locale, { weekday: "short" });
+  return d.toLocaleDateString(locale, { day: "numeric", month: "short" });
 }
 
 function SessionsPanel({
@@ -1138,6 +1175,7 @@ function SessionsPanel({
   current,
   onClose,
   onOpen,
+  canOpen,
   onChanged,
   onDeleted,
 }: {
@@ -1147,9 +1185,11 @@ function SessionsPanel({
   current: string;
   onClose: () => void;
   onOpen: (sessionId: string, messageId?: string) => void;
+  canOpen: (sessionId: string) => boolean;
   onChanged: () => void;
   onDeleted: (sessionId: string) => void;
 }) {
+  const [tab, setTab] = useState<"chats" | "reminders">("chats");
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<ChatSearchHit[] | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -1164,7 +1204,7 @@ function SessionsPanel({
       api
         .searchChat(agentId, q.trim())
         .then((r) => !stale && setHits(r))
-        .catch((e) => !stale && setError(e.message));
+        .catch((e) => !stale && setError(friendly(e.message)));
     }, 250);
     return () => {
       stale = true;
@@ -1186,21 +1226,21 @@ function SessionsPanel({
       setEditing(null);
       onChanged();
     } catch (e) {
-      setError((e as Error).message);
+      setError(friendly((e as Error).message));
     } finally {
       setBusy(false);
     }
   }
 
   async function remove(s: ChatSession) {
-    if (!confirm(`Delete "${sessionTitle(s)}"? Its messages and the files the agent sent in it are removed. This can't be undone.`)) return;
+    if (!confirm(t('Delete "{title}"? Its messages and the files the agent sent in it are removed. This can\'t be undone.', { title: sessionTitle(s) }))) return;
     setBusy(true);
     setError(null);
     try {
       await api.deleteChat(agentId, s.session_id);
       onDeleted(s.session_id);
     } catch (e) {
-      setError((e as Error).message);
+      setError(friendly((e as Error).message));
     } finally {
       setBusy(false);
     }
@@ -1220,25 +1260,39 @@ function SessionsPanel({
   };
 
   return (
-    <div className="sessions-panel" role="dialog" aria-label="Conversations" style={{ top }}>
-      <div className="sessions-search">
-        <input type="search" placeholder="Search all conversations…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={matchMedia("(pointer: fine)").matches} />
-        <button className="btn sm ghost" onClick={onClose} aria-label="Close">
+    <div className="sessions-panel" role="dialog" aria-label={t("Conversations")} style={{ top }}>
+      <div className="sessions-tabs">
+        <div className="seg-inline" role="tablist">
+          <button role="tab" aria-selected={tab === "chats"} className={tab === "chats" ? "active" : ""} onClick={() => setTab("chats")}>
+            <Icon name="menu" size={15} /> {t("Conversations")}
+          </button>
+          <button role="tab" aria-selected={tab === "reminders"} className={tab === "reminders" ? "active" : ""} onClick={() => setTab("reminders")}>
+            <Icon name="clock" size={15} /> {t("Reminders")}
+          </button>
+        </div>
+        <button className="btn sm ghost" onClick={onClose} aria-label={t("Close")}>
           <Icon name="close" />
         </button>
+      </div>
+      {tab === "reminders" ? (
+        <Reminders agentId={agentId} canOpen={canOpen} onOpen={onOpen} />
+      ) : (
+        <>
+      <div className="sessions-search">
+        <input type="search" placeholder={t("Search all conversations…")} value={q} onChange={(e) => setQ(e.target.value)} autoFocus={matchMedia("(pointer: fine)").matches} />
       </div>
       <ErrorBox error={error} />
       <div className="sessions-list">
         {hits !== null ? (
           hits.length === 0 ? (
-            <p className="muted small pad">No messages match “{q.trim()}”.</p>
+            <p className="muted small pad">{t('No messages match "{q}".', { q: q.trim() })}</p>
           ) : (
             hits.map((h) => (
               <button key={h.message_id} className="session-row hit" onClick={() => onOpen(h.session_id, h.message_id)}>
-                <span className="session-name">{h.title || "Conversation"}</span>
+                <span className="session-name">{h.title || t("Conversation")}</span>
                 <span className="muted small">{when(h.created_at)}</span>
                 <span className="hit-snippet small">
-                  <b>{h.role === "user" ? "You: " : ""}</b>
+                  <b>{h.role === "user" ? t("You: ") : ""}</b>
                   {mark(h.snippet)}
                 </span>
               </button>
@@ -1255,12 +1309,12 @@ function SessionsPanel({
                   rename(s.session_id);
                 }}
               >
-                <input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Conversation name" />
+                <input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} autoFocus placeholder={t("Conversation name")} />
                 <button className="btn sm primary" disabled={busy}>
-                  Save
+                  {t("Save")}
                 </button>
                 <button type="button" className="btn sm ghost" onClick={() => setEditing(null)}>
-                  Cancel
+                  {t("Cancel")}
                 </button>
               </form>
             ) : (
@@ -1273,8 +1327,8 @@ function SessionsPanel({
                   <span className="session-actions">
                     <button
                       className="btn sm ghost"
-                      title="Rename"
-                      aria-label="Rename"
+                      title={t("Rename")}
+                      aria-label={t("Rename")}
                       onClick={() => {
                         setEditing(s.session_id);
                         setName(s.renamed ? s.title : "");
@@ -1282,7 +1336,7 @@ function SessionsPanel({
                     >
                       <Icon name="edit" size={16} />
                     </button>
-                    <button className="btn sm ghost" title="Delete" aria-label="Delete" disabled={busy} onClick={() => remove(s)}>
+                    <button className="btn sm ghost" title={t("Delete")} aria-label={t("Delete")} disabled={busy} onClick={() => remove(s)}>
                       <Icon name="trash" size={16} />
                     </button>
                   </span>
@@ -1292,16 +1346,18 @@ function SessionsPanel({
           )
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }
 
 const PUSH_LABEL: Record<PushState, string> = {
-  unsupported: "This browser can't show notifications",
-  "needs-install": "On iPhone/iPad, add this site to your Home Screen first (Share → Add to Home Screen), then turn notifications on from there",
-  denied: "Notifications are blocked for this site. Allow them in the browser's site settings",
-  off: "Notify me on this device when the agent answers",
-  on: "Notifications are on for this device. Tap to turn off",
+  unsupported: t("This browser can't show notifications"),
+  "needs-install": t("On iPhone/iPad, add this site to your Home Screen first (Share → Add to Home Screen), then turn notifications on from there"),
+  denied: t("Notifications are blocked for this site. Allow them in the browser's site settings"),
+  off: t("Notify me on this device when the agent answers"),
+  on: t("Notifications are on for this device. Tap to turn off"),
 };
 
 // Bell: push notifications on this device when an answer arrives while the
@@ -1329,13 +1385,13 @@ function NotifyButton() {
           try {
             if (state === "on") {
               setState(await disablePush());
-              setMsg("Notifications are off for this device.");
+              setMsg(t("Notifications are off for this device."));
             } else {
               const next = await enablePush();
               setState(next);
               if (next === "on") {
                 await api.pushTest();
-                setMsg("Done. You'll get a notification when the agent answers and this chat isn't open.");
+                setMsg(t("Done. You'll get a notification when the agent answers and this chat isn't open."));
               } else setMsg(PUSH_LABEL[next]);
             }
           } catch (e) {
@@ -1429,10 +1485,10 @@ function Lightbox({ src, name, href, onClose }: { src: string; name: string; hre
         <span className="lightbox-name">{name}</span>
         {!href.startsWith("blob:") && (
           <a className="btn sm" href={href} download={name}>
-            <Icon name="install" size={16} /> Download
+            <Icon name="install" size={16} /> {t("Download")}
           </a>
         )}
-        <button className="btn sm" onClick={onClose} aria-label="Close">
+        <button className="btn sm" onClick={onClose} aria-label={t("Close")}>
           <Icon name="close" size={16} />
         </button>
       </div>
@@ -1476,8 +1532,8 @@ function PlusMenu({ onFile, onVoice }: { onFile: () => void; onVoice?: () => voi
         className={`btn plus ${open ? "open" : ""}`}
         onClick={() => (onVoice ? setOpen((o) => !o) : onFile())}
         onPointerDown={(e) => e.preventDefault()}
-        title={onVoice ? "Attach a file or record a voice message" : "Attach files"}
-        aria-label={onVoice ? "Attach a file or record a voice message" : "Attach files"}
+        title={onVoice ? t("Attach a file or record a voice message") : t("Attach files")}
+        aria-label={onVoice ? t("Attach a file or record a voice message") : t("Attach files")}
         aria-haspopup={onVoice ? "menu" : undefined}
         aria-expanded={onVoice ? open : undefined}
       >
@@ -1486,13 +1542,135 @@ function PlusMenu({ onFile, onVoice }: { onFile: () => void; onVoice?: () => voi
       {open && onVoice && (
         <div className="plus-pop" role="menu">
           <button role="menuitem" onClick={() => pick(onVoice)}>
-            <Icon name="mic" /> Voice message
+            <Icon name="mic" /> {t("Voice message")}
           </button>
           <button role="menuitem" onClick={() => pick(onFile)}>
-            <Icon name="attach" /> Attach file
+            <Icon name="attach" /> {t("Attach file")}
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+const DAY_NAMES = (n: number) => new Date(2024, 0, 7 + n).toLocaleDateString(locale, { weekday: "short" });
+
+/** "Every day at 08:00" for the cron schedules people ask for; the raw
+ *  expression otherwise. */
+function scheduleText(s: Reminder["schedule"]): string {
+  if (s.kind === "at") return t("Once");
+  if (s.kind === "every" && s.everyMs) {
+    const min = Math.round(s.everyMs / 60000);
+    if (min < 60) return t("Every {n} minutes", { n: min });
+    if (min % 1440 === 0) return min === 1440 ? t("Every day") : t("Every {n} days", { n: min / 1440 });
+    if (min % 60 === 0) return min === 60 ? t("Every hour") : t("Every {n} hours", { n: min / 60 });
+    return t("Every {n} minutes", { n: min });
+  }
+  const parts = (s.expr || "").trim().split(/\s+/);
+  if (parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1]) && parts[3] === "*") {
+    const time = `${parts[1].padStart(2, "0")}:${parts[0].padStart(2, "0")}`;
+    const [, , dom, , dow] = parts;
+    if (dom === "*" && dow === "*") return t("Every day at {time}", { time });
+    if (dom === "*" && /^[0-7](,[0-7])*$|^[0-7]-[0-7]$/.test(dow)) {
+      let days: number[] = [];
+      if (dow.includes("-")) {
+        const [a, b] = dow.split("-").map(Number);
+        for (let d = a; d <= b; d++) days.push(d % 7);
+      } else days = dow.split(",").map((d) => Number(d) % 7);
+      return t("Every {days} at {time}", { days: days.map(DAY_NAMES).join(", "), time });
+    }
+    if (/^\d+$/.test(dom) && dow === "*") return t("Every month on day {day} at {time}", { day: dom, time });
+  }
+  return t("Repeats ({expr})", { expr: s.expr || "?" });
+}
+
+// Scheduled reminders and repeating tasks, with a Cancel button each.
+function Reminders({ agentId, canOpen, onOpen }: { agentId: string; canOpen: (sid: string) => boolean; onOpen: (sid: string) => void }) {
+  const [list, setList] = useState<Reminder[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api
+      .reminders(agentId)
+      .then(setList)
+      .catch((e) => setError(friendly(e.message)));
+  }, [agentId]);
+  useEffect(load, [load]);
+
+  async function cancel(r: Reminder) {
+    if (!confirm(t("Cancel this reminder? The assistant restarts for a few seconds."))) return;
+    setBusy(r.id);
+    setError(null);
+    try {
+      await api.cancelReminder(agentId, r.id);
+      setList((l) => (l ?? []).filter((x) => x.id !== r.id));
+    } catch (e) {
+      setError(friendly((e as Error).message));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="sessions-list">
+      <ErrorBox error={error} />
+      {list === null && !error && <p className="muted small pad">{t("Loading…")}</p>}
+      {list?.length === 0 && <p className="muted small pad">{t('No reminders right now. Ask the assistant, e.g. "Remind me tomorrow at 9 to call mom".')}</p>}
+      {list?.map((r) => (
+        <div key={r.id} className="reminder-row">
+          <div className="reminder-main">
+            <div className="reminder-text" dir="auto">
+              {r.name || r.message}
+            </div>
+            {r.name && r.message && r.message !== r.name && (
+              <div className="muted small" dir="auto">
+                {r.message}
+              </div>
+            )}
+            <div className="muted small">
+              {scheduleText(r.schedule)}
+              {r.next_run_ms ? ` · ${t("Next: {when}", { when: msgTime(new Date(r.next_run_ms).toISOString()) })}` : ""}
+              {!r.enabled ? ` · ${t("Paused")}` : ""}
+              {r.channel === "telegram" ? ` · ${t("In Telegram")}` : ""}
+            </div>
+            {r.session_id && canOpen(r.session_id) && (
+              <button className="link-btn small" onClick={() => onOpen(r.session_id)}>
+                {t("Open conversation")}
+              </button>
+            )}
+          </div>
+          <button className="btn sm" onClick={() => cancel(r)} disabled={busy !== null}>
+            {busy === r.id ? "…" : t("Cancel reminder")}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// A new conversation: the assistant's welcome and a few suggestions to start.
+function Intro({ name, intro, onPick }: { name: string; intro: ChatIntro; onPick: (text: string) => void }) {
+  const starters = intro.starters.length
+    ? intro.starters
+    : [t("What can you do?"), t("Remind me tomorrow at 9:00 to …"), t("Help me write a message to …"), t("Summarize a file I'll send you")];
+  return (
+    <div className="intro">
+      <div className="msg agent">
+        <div className="bubble">
+          <div className="pre-wrap" dir="auto">
+            {intro.welcome || t("Hi! I'm {name}. How can I help?", { name })}
+          </div>
+        </div>
+      </div>
+      <div className="starters">
+        <span className="muted small">{t("Try one of these:")}</span>
+        {starters.map((s) => (
+          <button key={s} className="starter" dir="auto" onClick={() => onPick(s)}>
+            {s}
+          </button>
+        ))}
+      </div>
+      <p className="muted small intro-hint">{t("Use + to attach a file or record a voice message.")}</p>
     </div>
   );
 }

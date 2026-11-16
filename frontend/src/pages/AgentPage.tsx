@@ -674,6 +674,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
   }
 
   return (
+    <>
     <form className="card form" onSubmit={submit} noValidate>
       <p className="muted small">Saving rewrites the agent's config and restarts it (unless it is stopped).</p>
       <Field label="Description">
@@ -773,5 +774,66 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
         </button>
       </div>
     </form>
+    <ChatIntroCard agentId={agent.id} />
+    </>
+  );
+}
+
+// What a new conversation shows (here and in the user portal): no restart needed.
+function ChatIntroCard({ agentId }: { agentId: string }) {
+  const [welcome, setWelcome] = useState("");
+  const [starters, setStarters] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    api
+      .chatIntro(agentId)
+      .then((i) => {
+        setWelcome(i.welcome);
+        setStarters(i.starters.join("\n"));
+      })
+      .catch((e) => setError(e.message));
+  }, [agentId]);
+  async function save() {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const i = await api.saveChatIntro(agentId, { welcome, starters: starters.split("\n") });
+      setStarters(i.starters.join("\n"));
+      setSaved(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="card form" style={{ marginTop: 20 }}>
+      <section>
+        <h3>Chat welcome</h3>
+        <p className="muted small" style={{ margin: 0 }}>
+          Shown at the start of every new conversation, here and in the user portal. Leave empty for a short default
+          greeting and general suggestions in the user's language. Saving doesn't restart the agent.
+        </p>
+        <Field label="Welcome message" hint="E.g. what the assistant is for and a tip on how to ask.">
+          <textarea rows={3} value={welcome} onChange={(e) => setWelcome(e.target.value)} dir="auto" maxLength={2000} />
+        </Field>
+        <Field
+          label="Suggested first messages"
+          hint='One per line, up to 6. A line ending with "…" is put in the text box to finish; other lines are sent as they are.'
+        >
+          <textarea rows={5} value={starters} onChange={(e) => setStarters(e.target.value)} dir="auto" placeholder={"What can you do?\nRemind me tomorrow at 9:00 to …"} />
+        </Field>
+      </section>
+      <ErrorBox error={error} />
+      <div className="row end gap">
+        {saved && <span className="ok small">Saved</span>}
+        <button className="btn primary" onClick={save} disabled={busy}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
   );
 }

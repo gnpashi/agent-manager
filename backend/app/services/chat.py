@@ -342,6 +342,48 @@ def delete_agent_chat(agent_id: str) -> None:
         os.rmdir(d)
 
 
+# ----------------------------------------------------------------- intro
+INTRO_KEY = "chat_intro:{}"
+MAX_STARTERS = 6
+
+
+def get_intro(agent_id: str) -> dict:
+    """What a new conversation shows before anything is said: a welcome
+    message and a few suggested first messages (set by the admin per agent)."""
+    from ..models import AppSetting
+
+    db = _db()
+    try:
+        row = db.get(AppSetting, INTRO_KEY.format(agent_id))
+        data = json.loads(row.value) if row and row.value else {}
+    except ValueError:
+        data = {}
+    finally:
+        db.close()
+    return {"welcome": str(data.get("welcome") or ""), "starters": [str(s) for s in data.get("starters") or []][:MAX_STARTERS]}
+
+
+def save_intro(agent_id: str, welcome: str, starters: list[str]) -> dict:
+    from ..models import AppSetting
+
+    clean = {
+        "welcome": welcome.strip()[:2000],
+        "starters": [" ".join(s.split())[:200] for s in starters if s and s.strip()][:MAX_STARTERS],
+    }
+    db = _db()
+    try:
+        key = INTRO_KEY.format(agent_id)
+        row = db.get(AppSetting, key)
+        if row is None:
+            db.add(AppSetting(key=key, value=json.dumps(clean, ensure_ascii=False)))
+        else:
+            row.value = json.dumps(clean, ensure_ascii=False)
+        db.commit()
+    finally:
+        db.close()
+    return clean
+
+
 # ----------------------------------------------------------------- hub
 @dataclass
 class _Session:
@@ -417,6 +459,17 @@ class ChatHub:
         if msg.get("type") == "visibility":
             if ws is not None:
                 (s.hidden.discard if (msg.get("payload") or {}).get("visible") else s.hidden.add)(ws)
+            return
+        if msg.get("type") == "stop":
+            # PicoClaw's /stop cancels the task in progress in this conversation
+            # (and messages waiting for it). Not shown as the user's message.
+            await self._ensure_upstream(s)
+            if s.upstream is not None:
+                try:
+                    await s.upstream.send(json.dumps({"type": "message.send", "id": f"stop-{uuid.uuid4().hex[:8]}",
+                                                      "session_id": s.session_id, "payload": {"content": "/stop"}}))  # fmt: skip
+                except Exception:  # noqa: BLE001
+                    pass
             return
         if msg.get("type") != "message.send":
             return
