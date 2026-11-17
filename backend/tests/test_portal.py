@@ -101,12 +101,14 @@ def test_user_isolation(env, token):
     assert user.get(f"/api/agents/{other}/chat/sessions").status_code == 404
     assert user.get(f"/api/agents/{other}/chat/files/abcdef123456-x.txt").status_code == 404
 
-    # Files: uploads go to uploads/; only uploads/ can be downloaded (not config, memory, persona).
+    # Files: the workspace is the user's (their persona and memory too), but not
+    # the config with the keys (outside the workspace) or the manager's skills.
     r = user.post(f"/api/agents/{mine}/files/upload?filename=notes.txt", content=b"hi", headers=H)
     assert r.status_code == 200 and r.json()["path"] == "uploads/notes.txt"
     assert user.get(f"/api/agents/{mine}/files/download?path=uploads/notes.txt").content == b"hi"
-    for path in ["config.json", "../config.json", "SOUL.md", "uploads/../SOUL.md", "memory/MEMORY.md"]:
-        assert user.get(f"/api/agents/{mine}/files/download?path={path}").status_code == 404, path
+    assert user.get(f"/api/agents/{mine}/files/download?path=SOUL.md").status_code == 200
+    for path in ["config.json", "../config.json", "uploads/../../config.json", "skills/website/SKILL.md"]:
+        assert user.get(f"/api/agents/{mine}/files/download?path={path}").status_code in (400, 404), path
 
     # CSRF header required for state changes.
     assert user.post(f"/api/agents/{mine}/files/upload?filename=x.txt", content=b"x").status_code == 403
@@ -227,3 +229,154 @@ def test_old_single_agent_assignments_are_migrated(env, token):
     db.close()
     _login(user)
     assert [a["id"] for a in user.get("/api/portal/me").json()["agents"]] == [aid]
+
+
+def test_backup_restores_chats_users_and_owners(env, token):
+    """Chats, conversation names, chat files, the portal user and which agent
+    is theirs all come back from a backup."""
+    import os
+
+    from app.services import chat
+
+    admin, user, fake = env
+    aid = admin.post("/api/agents", json=_body(token, name="dana-bot"), headers=H).json()["id"]
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [aid]}, headers=H)
+    _login(user)
+    prefix = user.get("/api/portal/me").json()["session_prefix"]
+    sid = f"{prefix}main"
+    stored = "abcdef123456-report.txt"
+    with open(os.path.join(chat.chat_files_dir(aid), stored), "w") as f:
+        f.write("the report")
+    chat.record(aid, sid, "message.create", {"message_id": "q1", "content": "make me a report"}, "user")
+    chat.record(aid, sid, "message.create", {"message_id": "a1", "content": "here it is",
+                "attachments": [{"url": f"api/agents/{aid}/chat/files/{stored}", "filename": "report.txt"}]})  # fmt: skip
+    chat.rename_session(aid, sid, "Reports")
+
+    name = admin.post("/api/backups", headers=H).json()["name"]
+    admin.delete(f"/api/agents/{aid}", headers=H)
+    admin.delete(f"/api/users/{uid}", headers=H)
+    assert admin.get("/api/users").json() == []
+
+    r = admin.post(f"/api/backups/{name}/restore", json={}, headers=H)
+    assert r.json()["restored"] == ["dana-bot"], r.text
+    new_aid = admin.get("/api/agents").json()[0]["id"]
+    users = admin.get("/api/users").json()
+    assert [u["email"] for u in users] == ["dana@example.com"] and users[0]["agents"][0]["name"] == "dana-bot"
+
+    _login(user)  # the same password still works
+    hist = user.get(f"/api/agents/{new_aid}/chat/history?session_id={sid}").json()
+    assert [m["content"] for m in hist] == ["make me a report", "here it is"]
+    att = hist[1]["attachments"][0]
+    assert att["url"] == f"api/agents/{new_aid}/chat/files/{stored}"
+    assert user.get(f"/{att['url']}").content == b"the report"
+    assert user.get(f"/api/agents/{new_aid}/chat/sessions").json()[0]["title"] == "Reports"
+
+
+def test_my_space_files_memory_and_website(env, token):
+    admin, user, fake = env
+    aid = admin.post("/api/agents", json=_body(token, name="dana-bot"), headers=H).json()["id"]
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [aid]}, headers=H)
+    _login(user)
+    from app.db import session_factory
+    from app.models import Agent
+
+    db = session_factory()()
+    cid = db.get(Agent, aid).container_id
+    db.close()
+    for path, data in {"notes/plan.md": b"plan", "skills/openrouter-balance/SKILL.md": b"$12 left",
+                       "memory/202611/20261117.md": b"met Dana", "site/index.html": b"<h1>hi</h1>"}.items():  # fmt: skip
+        fake.write_file(cid, f"/root/.picoclaw/workspace/{path}", data)
+
+    # Files: the whole workspace except what the manager maintains (skills/).
+    paths = {f["path"] for f in user.get(f"/api/agents/{aid}/files").json()}
+    assert {"notes/plan.md", "SOUL.md", "site/index.html", "memory/202611/20261117.md"} <= paths
+    assert not any(p.startswith("skills/") for p in paths)
+    assert user.get(f"/api/agents/{aid}/files/download?path=notes/plan.md").content == b"plan"
+    for bad in ["skills/openrouter-balance/SKILL.md", "../config.json", "notes/../../config.json"]:
+        assert user.get(f"/api/agents/{aid}/files/download?path={bad}").status_code in (400, 404), bad
+    assert user.delete(f"/api/agents/{aid}/files?path=SOUL.md", headers=H).status_code == 400  # cleared in Memory instead
+    assert user.delete(f"/api/agents/{aid}/files?path=notes/plan.md", headers=H).status_code == 204
+    events = admin.get(f"/api/events?agent_id={aid}").json()
+    assert not any("plan.md" in (e.get("details") or "") for e in events)  # the admin doesn't learn file names
+
+    # Memory: read, edit, forget.
+    m = user.get(f"/api/agents/{aid}/memory").json()
+    assert {f["name"] for f in m["files"]} >= {"USER.md", "memory/MEMORY.md", "SOUL.md"}
+    assert [n["path"] for n in m["notes"]] == ["memory/202611/20261117.md"]
+    assert user.put(f"/api/agents/{aid}/memory/USER.md", json={"content": "Dana, likes tea"}, headers=H).status_code == 200
+    assert user.put(f"/api/agents/{aid}/memory/config.json", json={"content": "x"}, headers=H).status_code == 404
+    files = {f["name"]: f for f in user.get(f"/api/agents/{aid}/memory").json()["files"]}
+    assert files["USER.md"]["content"] == "Dana, likes tea"
+    assert user.post(f"/api/agents/{aid}/memory/clear", headers=H).status_code == 200
+    m = user.get(f"/api/agents/{aid}/memory").json()
+    files = {f["name"]: f for f in m["files"]}
+    assert files["USER.md"]["content"] == "" and m["notes"] == [] and files["SOUL.md"]["content"] == "default soul"
+
+    # Website status (publishing itself is tested with Netlify elsewhere).
+    st = user.get(f"/api/agents/{aid}/site").json()
+    assert st["has_index"] and st["files"] == 1 and st["published"] is None
+
+    # Someone else's agent: nothing.
+    other = admin.post("/api/agents", json=_body(T2, name="other-bot"), headers=H).json()["id"]
+    for path in [f"/api/agents/{other}/files", f"/api/agents/{other}/memory", f"/api/agents/{other}/site"]:
+        assert user.get(path).status_code == 404, path
+
+
+def test_usage_report_and_daily_limit(env, token):
+    import asyncio
+    import json as _json
+
+    from app.services import chat, usage
+
+    admin, user, fake = env
+    aid = admin.post("/api/agents", json=_body(token, name="dana-bot"), headers=H).json()["id"]
+    _signup(user)
+    uid = admin.get("/api/users").json()[0]["id"]
+    admin.patch(f"/api/users/{uid}", json={"status": "approved", "agent_ids": [aid]}, headers=H)
+    _login(user)
+    prefix = user.get("/api/portal/me").json()["session_prefix"]
+    for i in range(3):
+        chat.record(aid, f"{prefix}main", "message.create", {"message_id": f"q{i}", "content": f"question {i}"}, "user")
+        chat.record(aid, f"{prefix}main", "message.create", {"message_id": f"a{i}", "content": "answer"})
+
+    rep = admin.get("/api/usage").json()
+    a = rep["agents"][0]
+    assert a["name"] == "dana-bot" and a["owner"] == "dana@example.com" and a["messages"] == {"today": 3, "week": 3, "month": 3}
+    assert "question" not in _json.dumps(rep)  # counts only, never content
+    u = rep["users"][0]
+    assert u["agents"] == ["dana-bot"] and u["messages"]["today"] == 3 and u["limit"] is None and rep["default_limit"] == 0
+
+    # Limits: a default for everyone, and per user.
+    rep = admin.put("/api/usage/limits", json={"default_limit": 10, "users": {uid: 3}}, headers=H).json()
+    assert rep["default_limit"] == 10 and rep["users"][0]["limit"] == 3
+    assert usage.quota_left(aid, f"{prefix}main") == (False, 3)
+    assert usage.quota_left(aid, "web-x") == (True, 0)  # not a portal conversation
+    assert user.post(f"/api/agents/{aid}/chat/voice", content=b"x", headers={**H, "Content-Type": "audio/webm"}).status_code == 429
+
+    # The hub refuses the message before it reaches the agent.
+    class B:
+        def __init__(self):
+            self.got = []
+
+        async def send_text(self, text):
+            self.got.append(_json.loads(text))
+
+    hub = chat.ChatHub(lambda _: (_ for _ in ()).throw(chat.ChatUnavailable("x")), None, allow_send=usage.quota_left)
+
+    async def run():
+        s = chat._Session(aid, f"{prefix}main")
+        b = B()
+        s.browsers.add(b)
+        await hub.from_browser(s, _json.dumps({"type": "message.send", "id": "q9", "payload": {"content": "one more"}}), b)
+        return b.got
+
+    got = asyncio.run(run())
+    assert got == [{"type": "quota", "payload": {"message_id": "q9", "limit": 3}}]
+    assert not any(h["message_id"] == "q9" for h in chat.history(aid, f"{prefix}main"))
+
+    admin.put("/api/usage/limits", json={"default_limit": 0, "users": {uid: None}}, headers=H)
+    assert usage.quota_left(aid, f"{prefix}main") == (True, 0)

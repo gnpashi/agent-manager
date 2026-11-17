@@ -1663,3 +1663,104 @@ audio.voice {
   font-weight: 700;
   padding: 4px 8px;
 }
+
+/* Keys and tokens: hidden like a password without being one. */
+input.secret {
+  -webkit-text-security: disc;
+}
+
+/* ---------- my space (portal) ---------- */
+.portal-chat {
+  display: contents;
+}
+.portal-chat[hidden] {
+  display: none;
+}
+.myspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.myspace-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.myspace-head .seg-inline {
+  flex: 1;
+  min-width: 240px;
+}
+.myspace-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.file-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+}
+.file-list li + li {
+  border-top: 1px solid var(--border);
+}
+.file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 6px;
+  color: var(--text);
+}
+.file-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.file-main .small {
+  flex-basis: 100%;
+  padding-inline-start: 24px;
+}
+.memory-section {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.memory-section h3,
+.memory-section p {
+  margin: 0;
+}
+.memory-section summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.site-live {
+  display: grid;
+  gap: 4px;
+}
+
+.limit-input {
+  width: 110px;
+  text-align: end;
+}
+.danger-text {
+  color: var(--danger);
+  font-weight: 600;
+}

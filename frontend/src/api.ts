@@ -94,6 +94,21 @@ export type ChatAttachment = {
   path?: string;
   error?: string;
 };
+export type Counts = { today: number; week: number; month: number };
+export type UsageReport = {
+  default_limit: number;
+  timezone: string;
+  agents: {
+    id: string;
+    name: string;
+    owner: string | null;
+    messages: Counts;
+    last_message_at: string | null;
+    cost_today: number | null;
+    cost_month: number | null;
+  }[];
+  users: { id: string; email: string; status: string; agents: string[]; messages: Counts; limit: number | null }[];
+};
 export type ChatMessage = {
   message_id: string;
   role: "user" | "agent" | "system";
@@ -122,6 +137,7 @@ export type WorkspaceFile = { path: string; size: number; modified: number };
 
 export type SiteStatus = {
   configured: boolean;
+  warning?: string;
   files: number;
   bytes: number;
   has_index: boolean;
@@ -196,6 +212,9 @@ export const api = {
   saveChatIntro: (id: string, body: ChatIntro) => request<ChatIntro>("PUT", `/agents/${id}/chat/intro`, body),
   reminders: (id: string) => request<Reminder[]>("GET", `/agents/${id}/reminders`),
   cancelReminder: (id: string, jobId: string) => request<void>("DELETE", `/agents/${id}/reminders/${encodeURIComponent(jobId)}`),
+  usage: () => request<UsageReport>("GET", "/usage"),
+  saveLimits: (default_limit: number, users: Record<string, number | null>) =>
+    request<UsageReport>("PUT", "/usage/limits", { default_limit, users }),
   voiceStatus: () => request<{ enabled: boolean }>("GET", "/voice/status"),
   voiceMessage: async (id: string, audio: Blob) => {
     const res = await fetch(`${BASE}/api/agents/${id}/chat/voice`, {
@@ -244,9 +263,10 @@ export const api = {
     request("PATCH", `/users/${id}`, body),
   setUserPassword: (id: string, password: string) => request("PUT", `/users/${id}/password`, { password }),
   deleteUser: (id: string) => request<void>("DELETE", `/users/${id}`),
-  persona: (id: string) => request<PersonaFile[]>("GET", `/agents/${id}/persona`),
-  savePersona: (id: string, name: string, content: string) =>
-    request("PUT", `/agents/${id}/persona/${name}`, { content }),
+  // User portal: the assistant's memory and instructions (the admin has no access).
+  memory: (id: string) => request<{ files: PersonaFile[]; notes: WorkspaceFile[] }>("GET", `/agents/${id}/memory`),
+  saveMemory: (id: string, name: string, content: string) => request("PUT", `/agents/${id}/memory/${name}`, { content }),
+  clearMemory: (id: string) => request("POST", `/agents/${id}/memory/clear`),
   upgrade: (id: string, image: string) => request<Agent>("POST", `/agents/${id}/upgrade`, { image }),
   versions: () => request<Versions>("GET", "/picoclaw/versions"),
   alerts: () => request<AlertSettings>("GET", "/settings/alerts"),

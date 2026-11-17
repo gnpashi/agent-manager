@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, BASE } from "../api";
 import { DisplayButton, ErrorBox, Field, InstallButton } from "../components";
 import Chat, { ChatAgent } from "../pages/Chat";
+import MySpace from "./MySpace";
 import { Icon } from "../icons";
 import { t } from "../i18n";
 import { friendly } from "../friendly";
@@ -45,6 +46,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export default function PortalApp() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [agentId, setAgentId] = useState<string | null>(rememberedAgent);
+  const [view, setView] = useState<"chat" | "space">("chat");
   useEffect(() => {
     if (!agentId) return;
     try {
@@ -113,6 +115,16 @@ export default function PortalApp() {
           )}
         </span>
         <div className="topbar-right">
+          {agent && me.status === "approved" && (
+            <button
+              className={`btn sm ${view === "space" ? "" : "ghost"}`}
+              onClick={() => setView((v) => (v === "space" ? "chat" : "space"))}
+              title={t("Files, website and memory")}
+              aria-pressed={view === "space"}
+            >
+              <Icon name="folder" /> <span className="hide-phone">{t("My space")}</span>
+            </button>
+          )}
           <InstallButton />
           <DisplayButton />
           <span className="muted hide-phone">{me.email}</span>
@@ -134,7 +146,12 @@ export default function PortalApp() {
           </Notice>
         ) : (
           // A fresh chat per agent (its own conversations, connection and state).
-          <Chat key={agent.id} agent={agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
+          <>
+            {view === "space" && <MySpace key={`space-${agent.id}`} agentId={agent.id} onBack={() => setView("chat")} />}
+            <div hidden={view === "space"} className="portal-chat">
+              <Chat key={agent.id} agent={agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
+            </div>
+          </>
         )}
       </main>
     </div>

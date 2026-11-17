@@ -82,6 +82,9 @@ The bot answers only the users in "Allowed Telegram users".
 ## Features
 
 - **Privacy: the admin sees technical information only.** For every agent the admin panel has the status, resources, settings (model, keys, Telegram), events and logs, and nothing of its content: no chat, files, persona, memory, website files, reminders or data export. The API enforces this too: the admin app has no such routes. Duplicating an agent never copies its persona or memory. Agent logs are warnings and errors only (`log_level: warn`), because at "info" PicoClaw logs parts of answers and tool calls. Users chat with their agents in the user portal; one user can have several agents.
+  - **My space (user portal):** users manage what's theirs. **Files** lists the agent's workspace (except the manager's `skills/`), with download, upload and delete. **Website** shows the site's address, with Publish and Take offline. **Memory** shows what the agent knows about them (`USER.md`, `memory/MEMORY.md`) and its daily notes, with editing and a "Forget everything about me" button. Its instructions and personality (`AGENT.md`, `SOUL.md`, `HEARTBEAT.md`) are there too.
+  - **Usage (admin):** messages per agent and per user (today, 7 and 30 days), the last activity, and the OpenRouter spend per agent (today and this month, from the key's own figures). Counts only, never content.
+  - **Daily message limit:** a default for everyone and an optional limit per user, counted across all their agents from midnight in `AGENT_TIMEZONE`. Over the limit, the message isn't sent: the user sees why, and the text stays in the box. Voice messages count too. Telegram messages aren't counted.
   - **Limits:** this is enforced by the software, not by encryption. Whoever controls the server (and the nightly backups, which are encrypted with the server's key) can still read the data on disk.
 
 - **Agents:** create, start, stop, restart, edit and delete; live logs; CPU and memory usage; event history.
@@ -89,7 +92,7 @@ The bot answers only the users in "Allowed Telegram users".
   - **How it connects:** it uses PicoClaw's built-in `pico` channel. The manager reaches each agent over an internal Docker network (`picoclaw-chat`, no internet access), and each agent has its own random token. Agents created before this feature get an **Enable chat** button, which restarts them once.
   - **Files to the agent:** attach with 📎, drag-and-drop or paste. Files are saved in the agent's workspace under `uploads/`, and the agent is told their paths. Images are also sent inline, so vision models can see them.
   - **Files from the agent:** the agent sends files with its `send_file` tool. The manager keeps a copy under `/data/chat-files`, because PicoClaw deletes its own copy after about 30 minutes.
-  - **Not backed up yet:** chat history and files sent by agents are not included in backups. The workspace, including `uploads/`, is.
+  - **Backups** include the chat history, conversation names, files sent in chat, voice recordings, the portal users and which agents are theirs. Restoring an agent brings its conversations back.
   - **While the agent works:** only the typing dots show. Once the answer is in, its thinking and tool calls are folded into **Show steps** above it.
   - **Conversations (☰):** switch, rename or delete conversations, and search all of them. A search result opens the conversation at that message. Deleting removes the transcript and the files the agent sent in it. The agent's own memory of the conversation, inside its workspace, stays.
   - **Copy:** every code block has a Copy button.

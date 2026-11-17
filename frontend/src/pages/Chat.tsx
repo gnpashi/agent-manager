@@ -324,6 +324,18 @@ export default function Chat({
           case "turn":
             setWorking(Boolean(p.working));
             break;
+          case "quota": {
+            // Over today's message limit: the message didn't go out. Put it
+            // back in the box so nothing typed is lost.
+            const id = String(p.message_id);
+            setMessages((list) => {
+              const m = list.find((x) => x.message_id === id);
+              if (m?.content) setText((cur) => cur || m.content);
+              return list.filter((x) => x.message_id !== id);
+            });
+            setError(t("You've reached today's message limit ({limit}). It resets at midnight.", { limit: Number(p.limit) || 0 }));
+            break;
+          }
           case "typing.start":
             setTyping(true);
             break;

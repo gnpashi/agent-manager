@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertSettings, NetlifySettings, VoiceSettings, api } from "../api";
-import { ErrorBox, Field } from "../components";
+import { ErrorBox, Field, SecretInput } from "../components";
 
 export default function SettingsPage() {
   const [cfg, setCfg] = useState<AlertSettings | null>(null);
@@ -84,12 +84,10 @@ export default function SettingsPage() {
             label="Alert bot token"
             hint={cfg?.token_masked ? `Current: ${cfg.token_masked}. Leave empty to keep it.` : undefined}
           >
-            <input
-              type="password"
+            <SecretInput
+              
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              autoComplete="off"
-              className="mono"
               placeholder="123456789:AA…"
             />
           </Field>
@@ -178,7 +176,7 @@ function NetlifySettingsCard() {
           label="Netlify personal access token"
           hint={cfg?.token_masked ? `Current: ${cfg.token_masked}. Leave empty to keep it.` : undefined}
         >
-          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" className="mono" />
+          <SecretInput  value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
         <Field
           label="Site name prefix"
@@ -246,7 +244,7 @@ function VoiceSettingsCard() {
           <li>Paste it below and press Save. It's checked with Groq first.</li>
         </ol>
         <Field label="Groq API key" hint={cfg?.key_masked ? `Current: ${cfg.key_masked}. Voice messages are on.` : "Not set: voice messages are off."}>
-          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" className="mono" placeholder="gsk_…" />
+          <SecretInput  value={key} onChange={(e) => setKey(e.target.value)} placeholder="gsk_…" />
         </Field>
       </section>
       <ErrorBox error={error} />

@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Agent, AgentEvent, BASE, Balance, Meta, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
-import { ConfirmDelete, ErrorBox, Field, StatusBadge } from "../components";
+import { ConfirmDelete, ErrorBox, Field, StatusBadge, SecretInput } from "../components";
 import WebsiteCard from "./Site";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 import { Icon } from "../icons";
@@ -315,10 +315,10 @@ function DuplicateDialog({
           <input value={name} onChange={(e) => setName(normalizeName(e.target.value))} autoCapitalize="none" autoCorrect="off" />
         </Field>
         <Field label="Telegram bot token (optional)" hint="Leave empty for a web-chat-only copy." error={errors.token}>
-          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} className="mono" autoComplete="off" placeholder="123456789:AA…" />
+          <SecretInput  value={token} onChange={(e) => setToken(e.target.value)} placeholder="123456789:AA…" />
         </Field>
         <Field label="API key (optional)" hint={`Leave empty to reuse ${agent.api_key_masked || "the same key"}.`}>
-          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} className="mono" autoComplete="off" />
+          <SecretInput  value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         </Field>
         <p className="small muted">The persona, memory and conversations are not copied: they belong to the agent's user.</p>
         <ErrorBox error={error} />
@@ -591,7 +591,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
         <input value={f.api_base} onChange={set("api_base")} className="mono" />
       </Field>
       <Field label="API key" hint={agent.api_key_masked ? `Current: ${agent.api_key_masked}. Leave empty to keep.` : "Leave empty to keep."}>
-        <input type="password" value={f.api_key} onChange={set("api_key")} autoComplete="off" className="mono" />
+        <SecretInput  value={f.api_key} onChange={set("api_key")} />
       </Field>
 
       <div className="subsection">
@@ -624,7 +624,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
               hint={agent.telegram_enabled ? `Current: ${agent.telegram_token_masked}. Leave empty to keep.` : "From @BotFather → /newbot."}
               error={errors.telegram_token}
             >
-              <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" placeholder="123456789:AA…" />
+              <SecretInput  value={f.telegram_token} onChange={set("telegram_token")} placeholder="123456789:AA…" />
             </Field>
             <Field label="Allowed Telegram users" hint="IDs or @usernames. The bot ignores everyone else." error={errors.allow_from}>
               <input value={f.allow_from} onChange={set("allow_from")} placeholder="123456789, @alice" />
@@ -641,12 +641,10 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
             (agent.has_openrouter_management_key ? " A key is saved; leave empty to keep it." : "")
           }
         >
-          <input
-            type="password"
+          <SecretInput
+            
             value={f.openrouter_management_key}
             onChange={set("openrouter_management_key")}
-            autoComplete="off"
-            className="mono"
           />
         </Field>
       )}

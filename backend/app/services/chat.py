@@ -413,7 +413,7 @@ class _Session:
 
 
 class ChatHub:
-    def __init__(self, resolve, docker_factory, on_answer=None):
+    def __init__(self, resolve, docker_factory, on_answer=None, allow_send=None):
         """resolve(agent_id) -> (address, pico_token, container_id); raises ChatUnavailable.
         docker_factory() -> DockerService (used to read uploaded images).
         on_answer(agent_id, session_id, text) runs in a thread when a turn
@@ -421,6 +421,8 @@ class ChatHub:
         self._resolve = resolve
         self._docker = docker_factory
         self._on_answer = on_answer
+        # allow_send(agent_id, session_id) -> (ok, limit): the daily message limit.
+        self._allow_send = allow_send
         self._sessions: dict[tuple[str, str], _Session] = {}
         self._reaper: asyncio.Task | None = None
 
@@ -482,6 +484,12 @@ class ChatHub:
             if isinstance(f, dict) and UPLOAD_PATH_RE.match(str(f.get("path") or ""))
         ][:20]
         mid = str(msg.get("id") or uuid.uuid4())
+        if self._allow_send is not None:
+            ok, limit = await asyncio.to_thread(self._allow_send, s.agent_id, s.session_id)
+            if not ok:
+                note = {"type": "quota", "payload": {"message_id": mid, "limit": limit}}
+                await (self._send(ws, note) if ws is not None else self._broadcast(s, note))
+                return
         # A voice message: the recording stays with the manager's chat files
         # (shown as a player); the agent gets the transcription.
         voice = self._voice_attachment(s, payload.get("voice"))

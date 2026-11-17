@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Agent, BatchResult, Meta, api } from "../api";
-import { ErrorBox, Field } from "../components";
+import { ErrorBox, Field, SecretInput } from "../components";
 import { Icon } from "../icons";
 
 const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
@@ -150,7 +150,7 @@ export default function BatchPage() {
           </div>
           <div className="grid-2">
             <Field label="API key" hint={template ? `Empty = same key as ${template.name}` : "Shared by all agents in this batch."}>
-              <input type="password" value={f.api_key} onChange={set("api_key")} className="mono" autoComplete="off" />
+              <SecretInput  value={f.api_key} onChange={set("api_key")} />
             </Field>
             <Field
               label="Allowed Telegram users"

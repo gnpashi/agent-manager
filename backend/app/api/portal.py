@@ -293,10 +293,15 @@ def _push_owner(user: User = Depends(current_user)) -> str:
 add_push_routes(router, _push_owner)
 
 
-def _voice_agent(agent_id: str, user: User = Depends(owned_agent)) -> None:
+def _voice_agent(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)) -> None:
+    from ..services import usage
+
     # Transcription is paid for with the admin's key: a generous cap per user.
     if _limited(f"voice:{user.id}", 60, 3600):
         raise HTTPException(429, "Too many voice messages for now. Try again later.")
+    limit = usage.limit_for(usage.get_limits(db), user.id)
+    if limit and usage.user_messages_today(db, user) >= limit:
+        raise HTTPException(429, "You've reached today's message limit.")
 
 
 add_voice_routes(router, current_user, _voice_agent)
@@ -312,13 +317,111 @@ async def upload_file(agent_id: str, request: Request, filename: str, user: User
     return await asyncio.to_thread(_call, _svc(db).upload_file, agent_id, filename, data, "uploads")
 
 
+# The workspace is the user's: their files, the website, memory and the
+# assistant's instructions. skills/ is kept up to date by the manager (it
+# holds e.g. the OpenRouter balance) and isn't part of it. The config, with
+# the API keys, lives outside the workspace.
+MANAGED = "skills/"
+
+
+def _user_path(path: str) -> str:
+    p = (path or "").strip().lstrip("/")
+    if not p or p.startswith(MANAGED) or ".." in p.split("/"):
+        raise HTTPException(404, "Not found")
+    return p
+
+
+@router.get("/agents/{agent_id}/files")
+def list_files(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    from .routes import _call
+
+    return [f for f in _call(_svc(db).list_files, agent_id) if not f["path"].startswith(MANAGED)]
+
+
 @router.get("/agents/{agent_id}/files/download")
 def download_file(agent_id: str, path: str, inline: bool = False, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
-    # Users only get files that were exchanged in chat (uploads/), not the
-    # agent's whole workspace (config, memory, other notes).
-    if not re.match(r"^uploads/[A-Za-z0-9._ -]{1,140}$", path):
-        raise HTTPException(404, "Not found")
-    return workspace_file_response(_svc(db), agent_id, path, inline)
+    return workspace_file_response(_svc(db), agent_id, _user_path(path), inline)
+
+
+@router.delete("/agents/{agent_id}/files", status_code=204)
+def delete_file(agent_id: str, path: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    from .routes import _call
+
+    from ..services.agent_service import PERSONA_FILES
+
+    p = _user_path(path)
+    if p in PERSONA_FILES or p in ("AGENTS.md", "IDENTITY.md"):
+        raise HTTPException(400, "This file can be cleared in Memory, not deleted")
+    _call(_svc(db).delete_file, agent_id, p)
+    return Response(status_code=204)
+
+
+# --------------------------------------------------------------- website
+@router.get("/agents/{agent_id}/site")
+def site(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    from .routes import _call
+
+    return _call(_svc(db).site_status, agent_id)
+
+
+@router.post("/agents/{agent_id}/site/publish")
+async def publish_site(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    import asyncio
+
+    from .routes import _call
+
+    if _limited(f"publish:{agent_id}", 10, 3600):
+        raise HTTPException(429, "Too many publishes. Try again later.")
+    return await asyncio.to_thread(_call, _svc(db).publish_site, agent_id)
+
+
+@router.post("/agents/{agent_id}/site/unpublish")
+async def unpublish_site(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    import asyncio
+
+    from .routes import _call
+
+    return await asyncio.to_thread(_call, _svc(db).unpublish_site, agent_id)
+
+
+# --------------------------------------------------------------- memory
+class MemoryIn(BaseModel):
+    content: str = Field(default="", max_length=256 * 1024)
+
+
+@router.get("/agents/{agent_id}/memory")
+def memory(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    """What the assistant knows and how it behaves: its instruction and memory
+    files, plus the daily notes it writes (memory/YYYYMM/YYYYMMDD.md)."""
+    from .routes import _call
+
+    svc = _svc(db)
+    files = _call(svc.read_persona, agent_id)
+    notes = [f for f in _call(svc.list_files, agent_id) if f["path"].startswith("memory/") and f["path"] != "memory/MEMORY.md"]
+    return {"files": files, "notes": sorted(notes, key=lambda f: f["path"], reverse=True)}
+
+
+@router.put("/agents/{agent_id}/memory/{name:path}")
+def save_memory(agent_id: str, name: str, body: MemoryIn, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    from .routes import _call
+
+    _call(_svc(db).write_persona, agent_id, name, body.content)
+    return {"ok": True}
+
+
+@router.post("/agents/{agent_id}/memory/clear")
+def clear_memory(agent_id: str, user: User = Depends(owned_agent), db: Session = Depends(get_db)):
+    """Forget everything about the user: long-term memory, the facts about
+    them and the daily notes (the assistant's instructions stay)."""
+    from .routes import _call
+
+    svc = _svc(db)
+    for name in ("memory/MEMORY.md", "USER.md"):
+        _call(svc.write_persona, agent_id, name, "")
+    for f in _call(svc.list_files, agent_id):
+        if f["path"].startswith("memory/") and f["path"] != "memory/MEMORY.md":
+            _call(svc.delete_file, agent_id, f["path"])
+    return {"ok": True}
 
 
 @router.get("/agents/{agent_id}/chat/files/{stored}")

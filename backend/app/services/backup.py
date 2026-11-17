@@ -5,8 +5,11 @@ Fernet using SECRETS_KEY. Inside:
 
     manifest.json                 format, created_at, reason, agent list
     settings.json                 app_settings rows (alerts config)
+    users.json                    portal users (login hashes, status)
     agents/<name>/agent.json      agent record incl. plaintext secrets (the file is encrypted)
     agents/<name>/data.tar        docker get_archive of /root/.picoclaw (workspace, memory, ...)
+    agents/<name>/chat.json       web chat transcript, conversation names, the agent's user
+    agents/<name>/chat-files.tar  files the agent sent in chat and voice recordings
 
 A small unencrypted sidecar `<file>.json` holds listing metadata (time, size,
 agent names) so the list page doesn't decrypt every file.
@@ -28,7 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import crypto
-from ..models import Agent, AgentSecret, AgentStatus, AppSetting, Event
+from ..models import Agent, AgentOwner, AgentSecret, AgentStatus, AppSetting, ChatMessage, ChatSessionMeta, Event, User
 from ..settings import get_settings
 from .docker_service import DockerService
 
@@ -103,9 +106,15 @@ def create_backup(db: Session, docker: DockerService, reason: str = "manual") ->
                     warnings.append(f"{a.name}: data not included ({e.__class__.__name__})")
             else:
                 warnings.append(f"{a.name}: no container yet, data not included")
-            included.append({"name": a.name, "has_data": has_data, "image": a.image})
+            chat = _export_chat(db, a.id)
+            _add(tar, f"agents/{a.name}/chat.json", json.dumps(chat).encode())
+            files = _chat_files_tar(a.id)
+            if files:
+                _add(tar, f"agents/{a.name}/chat-files.tar", files)
+            included.append({"name": a.name, "has_data": has_data, "image": a.image, "messages": len(chat["messages"])})
         settings_rows = {r.key: r.value for r in db.scalars(select(AppSetting))}
         _add(tar, "settings.json", json.dumps(settings_rows).encode())
+        _add(tar, "users.json", json.dumps([_user_record(u) for u in db.scalars(select(User))]).encode())
         manifest = {
             "format": FORMAT,
             "created_at": now.isoformat(),
@@ -129,6 +138,109 @@ def create_backup(db: Session, docker: DockerService, reason: str = "manual") ->
     db.commit()
     log.info("backup %s written (%d agents)", name, len(included))
     return meta
+
+
+# ---------------------------------------------------------------- chat in backups
+def _iso(dt) -> str | None:
+    return dt.isoformat() if dt else None
+
+
+def _user_record(u: User) -> dict:
+    return {"id": u.id, "email": u.email, "name": u.name, "password_hash": u.password_hash, "status": u.status,
+            "created_at": _iso(u.created_at), "approved_at": _iso(u.approved_at)}  # fmt: skip
+
+
+def _export_chat(db: Session, agent_id: str) -> dict:
+    rows = db.scalars(select(ChatMessage).where(ChatMessage.agent_id == agent_id).order_by(ChatMessage.id))
+    owner = db.get(AgentOwner, agent_id)
+    user = db.get(User, owner.user_id) if owner else None
+    return {
+        "agent_id": agent_id,
+        "owner": {"id": user.id, "email": user.email} if user else None,
+        "sessions": [{"session_id": m.session_id, "title": m.title}
+                     for m in db.scalars(select(ChatSessionMeta).where(ChatSessionMeta.agent_id == agent_id))],  # fmt: skip
+        "messages": [
+            {"session_id": r.session_id, "message_id": r.message_id, "role": r.role, "kind": r.kind, "content": r.content,
+             "attachments": r.attachments or [], "created_at": _iso(r.created_at)}  # fmt: skip
+            for r in rows
+        ],
+    }
+
+
+def _chat_files_tar(agent_id: str) -> bytes | None:
+    d = os.path.join(get_settings().chat_files_dir, agent_id)
+    if not os.path.isdir(d) or not os.listdir(d):
+        return None
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for fn in sorted(os.listdir(d)):
+            p = os.path.join(d, fn)
+            if os.path.isfile(p) and not os.path.islink(p):
+                tar.add(p, arcname=fn)
+    return buf.getvalue()
+
+
+def _restore_users(db: Session, users: list[dict]) -> None:
+    """Portal users missing here (by email) come back with their password."""
+    for u in users:
+        if db.scalars(select(User).where(User.email == u["email"])).first():
+            continue
+        uid = u["id"] if not db.get(User, u["id"]) else str(uuid.uuid4())
+        db.add(User(id=uid, email=u["email"], name=u.get("name", ""), password_hash=u["password_hash"], status=u.get("status", "pending"),
+                    created_at=_parse_time(u.get("created_at")), approved_at=_parse_time(u.get("approved_at"))))  # fmt: skip
+    db.commit()
+
+
+def _parse_time(value):
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def _restore_chat(db: Session, agent: Agent, chat: dict, files: bytes | None) -> None:
+    """Replace the agent's transcript, conversation names, chat files and owner."""
+    from .chat import chat_files_dir
+
+    old_id = chat.get("agent_id") or agent.id
+    for r in db.scalars(select(ChatMessage).where(ChatMessage.agent_id == agent.id)):
+        db.delete(r)
+    for m in db.scalars(select(ChatSessionMeta).where(ChatSessionMeta.agent_id == agent.id)):
+        db.delete(m)
+    db.flush()
+
+    def fix(att):  # links point at the agent's id, which may have changed
+        if old_id != agent.id and isinstance(att, dict) and isinstance(att.get("url"), str):
+            att = {**att, "url": att["url"].replace(f"api/agents/{old_id}/", f"api/agents/{agent.id}/")}
+        return att
+
+    for m in chat.get("messages", []):
+        db.add(ChatMessage(agent_id=agent.id, session_id=m["session_id"], message_id=m["message_id"], role=m["role"],
+                           kind=m.get("kind", ""), content=m.get("content", ""),
+                           attachments=[fix(a) for a in m.get("attachments") or []],
+                           created_at=_parse_time(m.get("created_at")) or datetime.now(timezone.utc)))  # fmt: skip
+    for s in chat.get("sessions", []):
+        db.add(ChatSessionMeta(agent_id=agent.id, session_id=s["session_id"], title=s.get("title", "")))
+    owner = chat.get("owner")
+    if owner:
+        user = db.scalars(select(User).where(User.email == owner["email"])).first()
+        current = db.get(AgentOwner, agent.id)
+        if user and current is None:
+            db.add(AgentOwner(agent_id=agent.id, user_id=user.id))
+        elif user and current.user_id != user.id:
+            current.user_id = user.id
+    db.commit()
+
+    d = chat_files_dir(agent.id)
+    for fn in os.listdir(d):
+        os.remove(os.path.join(d, fn))
+    if files:
+        with tarfile.open(fileobj=io.BytesIO(files)) as tar:
+            for member in tar.getmembers():
+                name = os.path.basename(member.name)
+                if member.isfile() and name and name == member.name and not name.startswith("."):
+                    with open(os.path.join(d, name), "wb") as f:
+                        f.write(tar.extractfile(member).read())
 
 
 def prune(keep: int) -> list[str]:
@@ -240,6 +352,10 @@ def restore(db: Session, svc, name: str, agent_names: list[str] | None = None, r
         manifest = _read_json(tar, "manifest.json")
         wanted = agent_names or [a["name"] for a in manifest["agents"]]
         result: dict = {"restored": [], "errors": {}}
+        try:
+            _restore_users(db, json.loads(tar.extractfile("users.json").read()))
+        except KeyError:
+            pass  # backups from before users were included
         for agent_name in wanted:
             try:
                 record = _read_json(tar, f"agents/{agent_name}/agent.json")
@@ -247,7 +363,17 @@ def restore(db: Session, svc, name: str, agent_names: list[str] | None = None, r
                     data = tar.extractfile(f"agents/{agent_name}/data.tar").read()
                 except KeyError:
                     data = None
-                _restore_agent(db, svc, record, data, name)
+                agent = _restore_agent(db, svc, record, data, name)
+                try:
+                    chat = json.loads(tar.extractfile(f"agents/{agent_name}/chat.json").read())
+                except KeyError:
+                    chat = None  # older backup: the transcript here is kept
+                if chat is not None:
+                    try:
+                        files = tar.extractfile(f"agents/{agent_name}/chat-files.tar").read()
+                    except KeyError:
+                        files = None
+                    _restore_chat(db, agent, chat, files)
                 result["restored"].append(agent_name)
             except Exception as e:  # noqa: BLE001
                 log.exception("restore of %s failed", agent_name)
@@ -264,7 +390,7 @@ def restore(db: Session, svc, name: str, agent_names: list[str] | None = None, r
     return result
 
 
-def _restore_agent(db: Session, svc, record: dict, data: bytes | None, backup_name: str) -> None:
+def _restore_agent(db: Session, svc, record: dict, data: bytes | None, backup_name: str) -> Agent:
     from .agent_service import AgentError, _config_files
 
     docker: DockerService = svc.docker
@@ -325,3 +451,4 @@ def _restore_agent(db: Session, svc, record: dict, data: bytes | None, backup_na
     db.add(Event(agent_id=agent.id, agent_name=agent.name, action="restored", details=f"from {backup_name}"))
     db.commit()
     svc._await_health(agent, "restored")
+    return agent

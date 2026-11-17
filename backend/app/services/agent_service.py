@@ -1075,7 +1075,7 @@ Maintained by Agent Manager. Do not edit.
         path = self._workspace_path(rel)
         if not self.docker.remove_path(cid, path):
             raise AgentError("Could not delete the file (is the agent running?)", 409)
-        _event(self.db, agent, "file_deleted", rel)
+        _event(self.db, agent, "file_deleted")  # no file name: the admin sees events
         self.db.commit()
 
     # ---------- persona files ----------

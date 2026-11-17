@@ -10,6 +10,7 @@ import SettingsPage from "./pages/SettingsPage";
 import BackupsPage from "./pages/BackupsPage";
 import BatchPage from "./pages/BatchPage";
 import UsersPage from "./pages/UsersPage";
+import UsagePage from "./pages/UsagePage";
 import { Icon } from "./icons";
 
 export default function App() {
@@ -55,6 +56,9 @@ export default function App() {
           <Link to="/users" className="muted">
             Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
           </Link>
+          <Link to="/usage" className="muted">
+            Usage
+          </Link>
           <Link to="/backups" className="muted">
             Backups
           </Link>
@@ -76,6 +80,7 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/backups" element={<BackupsPage />} />
           <Route path="/users" element={<UsersPage />} />
+          <Route path="/usage" element={<UsagePage />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

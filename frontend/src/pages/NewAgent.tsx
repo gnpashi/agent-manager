@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Meta, api } from "../api";
-import { ErrorBox, Field } from "../components";
+import { ErrorBox, Field, SecretInput } from "../components";
 import { Icon } from "../icons";
 import {
   Errors,
@@ -142,7 +142,7 @@ export default function NewAgent() {
             </Field>
           </div>
           <Field label="API key" hint="Stored encrypted. Used only by this agent." error={errors.api_key}>
-            <input type="password" value={f.api_key} onChange={set("api_key")} autoComplete="off" className="mono" />
+            <SecretInput  value={f.api_key} onChange={set("api_key")} />
           </Field>
         </section>
 
@@ -166,7 +166,7 @@ export default function NewAgent() {
                   </>
                 }
               >
-                <input type="password" value={f.telegram_token} onChange={set("telegram_token")} autoComplete="off" className="mono" placeholder="123456789:AA…" />
+                <SecretInput  value={f.telegram_token} onChange={set("telegram_token")} placeholder="123456789:AA…" />
               </Field>
               <Field
                 label="Allowed Telegram users"

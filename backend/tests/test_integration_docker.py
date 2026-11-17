@@ -163,7 +163,7 @@ def test_real_docker_backup_restore(token):
         assert agent.status == "running", agent.status_detail
         svc.write_persona(agent.id, "memory/MEMORY.md", "the user likes tea")
         meta = backup.create_backup(db, d)
-        assert meta["agents"] == [{"name": "it-backup", "has_data": True, "image": agent.image}]
+        assert meta["agents"] == [{"name": "it-backup", "has_data": True, "image": agent.image, "messages": 0}]
 
         svc.delete(agent.id)
         res = backup.restore(db, svc, meta["name"])

@@ -207,3 +207,24 @@ export function DisplayButton() {
     </span>
   );
 }
+
+/** For API keys and bot tokens. A plain text field drawn with dots: browsers
+ *  only fill saved passwords into type="password" fields (and ignore
+ *  autocomplete="off" there), so the admin's saved login never ends up here. */
+export function SecretInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      {...props}
+      type="text"
+      autoComplete="off"
+      autoCorrect="off"
+      autoCapitalize="none"
+      spellCheck={false}
+      data-1p-ignore="true"
+      data-lpignore="true"
+      data-bwignore="true"
+      data-form-type="other"
+      className={`mono secret ${props.className ?? ""}`}
+    />
+  );
+}

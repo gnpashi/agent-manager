@@ -16,6 +16,7 @@ export function friendly(raw: string): string {
   if (/voice messages aren't set up/.test(s)) return t("Voice messages aren't available right now.");
   if (/no speech/.test(s)) return t("No speech was heard in the recording.");
   if (/too large|413/.test(s)) return t("The file is too large.");
+  if (/message limit/.test(s)) return t("You've reached today's message limit.");
   if (/too many/.test(s)) return t("Too many requests. Wait a little and try again.");
   if (/\b401\b|unauthori[sz]ed|invalid.{0,20}(api )?key|authentication/.test(s))
     return t("The assistant's AI service rejected its key. Please tell the admin.");

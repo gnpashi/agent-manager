@@ -474,6 +474,27 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# ---------- usage ----------
+class LimitsIn(BaseModel):
+    default_limit: int = 0
+    users: dict[str, int | None] = {}
+
+
+@router.get("/usage", dependencies=[Depends(require_admin)])
+def usage_report(db: Session = Depends(get_db)):
+    from ..services import usage
+
+    return usage.report(db)
+
+
+@router.put("/usage/limits", dependencies=[Depends(require_admin)])
+def put_limits(body: LimitsIn, db: Session = Depends(get_db)):
+    from ..services import usage
+
+    usage.save_limits(db, body.default_limit, body.users)
+    return usage.report(db)
+
+
 # ---------- voice messages ----------
 class VoiceKeyIn(BaseModel):
     api_key: str = ""  # "" removes it
@@ -594,7 +615,9 @@ def chat_hub():
             finally:
                 db.close()
 
-        _hub = ChatHub(resolve, docker_service, on_answer=notify_answer)
+        from ..services import usage
+
+        _hub = ChatHub(resolve, docker_service, on_answer=notify_answer, allow_send=usage.quota_left)
     return _hub
 
 
