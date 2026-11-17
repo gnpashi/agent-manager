@@ -872,6 +872,7 @@ export default function Chat({
               <span />
               <span />
             </div>
+            <Elapsed since={messages.find((m) => m.message_id === lastUserId)?.created_at} />
           </div>
         )}
       </div>
@@ -1694,5 +1695,23 @@ function Intro({ name, intro, onPick }: { name: string; intro: ChatIntro; onPick
       </div>
       <p className="muted small intro-hint">{t("Use + to attach a file or record a voice message.")}</p>
     </div>
+  );
+}
+
+// How long the agent has been working on the last message: "0:12", "3:05", "1:02:03".
+function Elapsed({ since }: { since?: string }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  if (!since) return null;
+  const s = Math.max(0, Math.floor((now - new Date(since).getTime()) / 1000));
+  const hms = s >= 3600 ? [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60] : [Math.floor(s / 60), s % 60];
+  const text = hms.map((v, i) => (i === 0 ? String(v) : String(v).padStart(2, "0"))).join(":");
+  return (
+    <span className="elapsed" title={new Date(since).toLocaleTimeString(locale)} dir="ltr">
+      {text}
+    </span>
   );
 }

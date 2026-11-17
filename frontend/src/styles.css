@@ -1802,3 +1802,11 @@ input.secret {
 .badge.invite-disabled {
   color: var(--muted);
 }
+
+.elapsed {
+  align-self: center;
+  margin: 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
