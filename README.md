@@ -210,8 +210,11 @@ Then run `cloudflared tunnel route dns <tunnel-name> chat.example.com` and resta
 - **Real visitor IP:** rate limits (sign-up and login) use the real visitor IP from Cloudflare's `CF-Connecting-IP` header.
 - **Sign-up alerts:** new sign-ups trigger a Telegram alert, if alerts are configured.
 - **Portal title:** set `PORTAL_TITLE` in `.env` to change it (the default is "Chat").
-- **Privacy:** users see only their own conversations. The admin can see every conversation of an agent in the admin panel.
-- **Forgotten passwords:** reset them from the Users page. Resetting a password signs the user out everywhere.
+- **Privacy:** users see only their own conversations. The admin sees only technical information, not users' conversations, files or websites.
+- **Forgotten passwords:** users can reset their own password by email once an email account is set up in **Settings → Email** (for Gmail: turn on 2-Step Verification, create an app password at myaccount.google.com/apppasswords, press "Fill in Gmail's server", then send a test). The link works once, for an hour. You can still reset a password from the Users page; either way the user is signed out everywhere.
+- **Sign in with Google:** in **Settings → Sign in with Google**, enter an OAuth client (Google Cloud → Credentials → OAuth client ID → Web application). Add the redirect URI shown there, which needs the portal address set on the Invites page. New Google accounts wait for approval like any sign-up, unless they came through an invite link.
+- **My account:** users can change their password, download all their data (a zip with conversations, chat files and the agent's files, memory and website), and delete their account with everything in it.
+- **Chat:** reply to a specific message (the agent sees which one), drafts are kept per conversation, and conversations with answers you haven't seen yet get a dot.
 
 ## Local development
 

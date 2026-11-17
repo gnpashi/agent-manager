@@ -648,6 +648,16 @@ def test_real_docker_reminders_and_stop():
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m1", "payload": {"content": "remind me later"}}), b)
             await wait_for(b, lambda m: "call mom" in (m.get("payload") or {}).get("content", ""), "no reminder reply")
 
+            # A reply: the agent gets a quote of the message (looked up by the server).
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m1a", "payload": {"content": "buy coffee"}}), b)
+            await wait_for(b, lambda m: (m.get("payload") or {}).get("content", "") == "echo: buy coffee", "no echo")
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m1b", "payload": {
+                "content": "and also tea", "reply": {"message_id": "m1a"}}}), b)  # fmt: skip
+            await wait_for(b, lambda m: "Replying to my own earlier message" in (m.get("payload") or {}).get("content", ""), "no quote")
+            await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m1c", "payload": {
+                "content": "x", "reply": {"message_id": "not-in-this-conversation"}}}), b)  # fmt: skip
+            await wait_for(b, lambda m: (m.get("payload") or {}).get("content", "") == "echo: x", "unknown reply refs are ignored")
+
             # Stop: a long task is cancelled; "/stop" isn't shown as the user's message.
             await hub.from_browser(s, json.dumps({"type": "message.send", "id": "m2", "payload": {"content": "think slowly"}}), b)
             await wait_for(b, lambda m: (m.get("payload") or {}).get("kind") == "thought", "task did not start")
@@ -658,6 +668,9 @@ def test_real_docker_reminders_and_stop():
         asyncio.run(run())
         hist = chat_mod.history(agent.id, "web-r")
         assert not any(h["role"] == "user" and h["content"] == "/stop" for h in hist)
+        quoted = next(h for h in hist if h["message_id"] == "m1b")
+        assert quoted["content"] == "and also tea"
+        assert quoted["attachments"][0] == {"type": "reply", "message_id": "m1a", "role": "user", "excerpt": "buy coffee"}
 
         everything = svc.list_reminders(agent.id)
         assert [j["id"] for j in everything] == ["later1", "other1"]  # soonest first

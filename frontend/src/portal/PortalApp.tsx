@@ -1,19 +1,14 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { ApiError, BASE } from "../api";
+import { BASE } from "../api";
 import { DisplayButton, ErrorBox, Field, InstallButton } from "../components";
-import Chat, { ChatAgent } from "../pages/Chat";
+import Chat from "../pages/Chat";
 import MySpace from "./MySpace";
+import Account from "./Account";
+import { Features, Me, call } from "./portalApi";
+import { Activity, initSeen, unreadSessions } from "../unread";
 import { Icon } from "../icons";
 import { t } from "../i18n";
 import { friendly } from "../friendly";
-
-type Me = {
-  email: string;
-  name: string;
-  status: "pending" | "approved" | "disabled";
-  agents: (ChatAgent & { description: string })[];
-  session_prefix: string;
-};
 
 const AGENT_KEY = "am-portal-agent";
 function rememberedAgent(): string | null {
@@ -27,26 +22,12 @@ function rememberedAgent(): string | null {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${BASE}/api/portal${path}`, {
-    method,
-    credentials: "same-origin",
-    headers: { "X-Requested-With": "agent-manager", ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    let msg = data?.detail ?? res.statusText;
-    if (Array.isArray(msg)) msg = msg.map((d: { msg: string }) => d.msg).join("; ");
-    throw new ApiError(res.status, String(msg));
-  }
-  return data as T;
-}
-
 export default function PortalApp() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [agentId, setAgentId] = useState<string | null>(rememberedAgent);
-  const [view, setView] = useState<"chat" | "space">("chat");
+  const [view, setView] = useState<"chat" | "space" | "account">("chat");
+  const [activity, setActivity] = useState<Activity | undefined>(undefined);
+  const [, setSeenTick] = useState(0);
   useEffect(() => {
     if (!agentId) return;
     try {
@@ -94,6 +75,33 @@ export default function PortalApp() {
     return () => clearInterval(t);
   }, [me, refresh]);
 
+  // "New" markers: when each conversation last got an answer.
+  const canChat = Boolean(me && me.status === "approved" && me.agents.length);
+  useEffect(() => {
+    if (!canChat) return;
+    let first = true;
+    const load = () => {
+      if (document.visibilityState !== "visible") return;
+      call<Activity>("GET", "/activity")
+        .then((a) => {
+          if (first) initSeen(a);
+          first = false;
+          setActivity(a);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = setInterval(load, 20_000);
+    const bump = () => setSeenTick((n) => n + 1);
+    document.addEventListener("visibilitychange", load);
+    window.addEventListener("am:seen", bump);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("am:seen", bump);
+    };
+  }, [canChat]);
+
   if (me === undefined) return <div className="center muted">Loading…</div>;
   if (me === null) return <Auth onLoggedIn={setMe} />;
 
@@ -109,7 +117,7 @@ export default function PortalApp() {
             <select className="agent-switch" value={agent.id} onChange={(e) => setAgentId(e.target.value)} aria-label={t("Assistant")}>
               {me.agents.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name}
+                  {unreadSessions(activity, a.id).size > 0 && a.id !== agent.id ? `● ${a.name}` : a.name}
                 </option>
               ))}
             </select>
@@ -130,14 +138,33 @@ export default function PortalApp() {
           )}
           <InstallButton />
           <DisplayButton />
-          <span className="muted hide-phone">{me.email}</span>
+          <button
+            className={`btn sm ${view === "account" ? "" : "ghost"}`}
+            onClick={() => setView((v) => (v === "account" ? "chat" : "account"))}
+            title={t("My account")}
+            aria-label={t("My account")}
+            aria-pressed={view === "account"}
+          >
+            <Icon name="user" /> <span className="muted hide-phone">{me.email}</span>
+          </button>
           <button className="btn ghost sm" onClick={logout}>
             {t("Log out")}
           </button>
         </div>
       </header>
       <main className="portal-main">
-        {me.status === "pending" ? (
+        {view === "account" && (
+          <Account
+            me={me}
+            onBack={() => setView("chat")}
+            onChanged={refresh}
+            onDeleted={() => {
+              setView("chat");
+              setMe(null);
+            }}
+          />
+        )}
+        {view === "account" && (me.status !== "approved" || !agent) ? null : me.status === "pending" ? (
           <Notice title={t("Thanks for signing up!")} refresh={refresh}>
             {t("Your account is waiting for approval. This page will update by itself once you're approved.")}
           </Notice>
@@ -151,8 +178,14 @@ export default function PortalApp() {
           // A fresh chat per agent (its own conversations, connection and state).
           <>
             {view === "space" && <MySpace key={`space-${agent.id}`} agentId={agent.id} onBack={() => setView("chat")} />}
-            <div hidden={view === "space"} className="portal-chat">
-              <Chat key={agent.id} agent={agent} sessionPrefix={me.session_prefix} defaultSession={`${me.session_prefix}main`} />
+            <div hidden={view !== "chat"} className="portal-chat">
+              <Chat
+                key={agent.id}
+                agent={agent}
+                sessionPrefix={me.session_prefix}
+                defaultSession={`${me.session_prefix}main`}
+                activity={activity}
+              />
             </div>
           </>
         )}
@@ -176,12 +209,27 @@ function Notice({ title, children, refresh }: { title: string; children: React.R
 }
 
 // An invite link (?invite=...): sign up and get your own assistant at once.
-const inviteToken = new URLSearchParams(location.search).get("invite") ?? "";
+const params = new URLSearchParams(location.search);
+const inviteToken = params.get("invite") ?? "";
+// A password reset link from the email (?reset=...), or the way back from Google (?signin=...).
+const resetToken = params.get("reset") ?? "";
+const signinResult = params.get("signin") ?? "";
+
+function cleanUrl(...names: string[]) {
+  const url = new URL(location.href);
+  names.forEach((n) => url.searchParams.delete(n));
+  history.replaceState(history.state, "", url.pathname + url.search);
+}
+
+type Mode = "login" | "signup" | "forgot" | "reset";
 
 function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
-  const [mode, setMode] = useState<"login" | "signup">(inviteToken ? "signup" : "login");
+  const [mode, setMode] = useState<Mode>(resetToken ? "reset" : inviteToken ? "signup" : "login");
   const [invite, setInvite] = useState<"checking" | "valid" | "invalid" | null>(inviteToken ? "checking" : null);
+  const [features, setFeatures] = useState<Features>({ google: false, email_reset: false });
   useEffect(() => {
+    call<Features>("GET", "/features").then(setFeatures).catch(() => {});
+    if (signinResult) cleanUrl("signin");
     if (!inviteToken) return;
     call<{ valid: boolean }>("GET", `/invite/${encodeURIComponent(inviteToken)}`)
       .then((r) => setInvite(r.valid ? "valid" : "invalid"))
@@ -191,26 +239,49 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    signinResult === "disabled"
+      ? t("This account has been disabled.")
+      : signinResult
+        ? t("Signing in with Google didn't work. Try again.")
+        : null,
+  );
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const switchTo = (m: Mode) => {
+    setMode(m);
+    setError(null);
+    setInfo(null);
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setInfo(null);
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email.trim())) return setError(t("Enter a valid email address."));
-    if (mode === "signup") {
+    if (mode !== "reset" && !/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email.trim())) return setError(t("Enter a valid email address."));
+    if (mode === "signup" || mode === "reset") {
       if (password.length < 8) return setError(t("Use a password of at least 8 characters."));
       if (password !== password2) return setError(t("The passwords don't match."));
     }
     setBusy(true);
     try {
+      if (mode === "forgot") {
+        await call("POST", "/forgot", { email: email.trim() });
+        setInfo(t("If there's an account with this email, we've sent it a link to choose a new password. It works for an hour."));
+        return;
+      }
+      if (mode === "reset") {
+        const me = await call<Me>("POST", "/reset", { token: resetToken, password });
+        cleanUrl("reset");
+        onLoggedIn(me);
+        return;
+      }
       if (mode === "signup") {
         await call("POST", "/register", { email: email.trim(), name: name.trim(), password, invite: invite === "valid" ? inviteToken : "" });
       }
       const me = await call<Me>("POST", "/login", { email: email.trim(), password });
-      if (inviteToken) history.replaceState(history.state, "", location.pathname); // the link is used
+      if (inviteToken) cleanUrl("invite"); // the link is used
       onLoggedIn(me);
     } catch (err) {
       // Messages from the server, in the user's language when we know them.
@@ -221,53 +292,100 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
     }
   }
 
+  const googleHref = `${BASE}/api/portal/google/start${invite === "valid" ? `?invite=${encodeURIComponent(inviteToken)}` : ""}`;
+  const single = mode === "forgot" || mode === "reset";
+
   return (
     <div className="center">
       <form className="card login" onSubmit={submit} noValidate>
         <h1>
           <Icon name="logo" className="icon logo" /> {document.title}
         </h1>
-        <div className="seg">
-          <button type="button" className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>
-            {t("Log in")}
-          </button>
-          <button type="button" className={mode === "signup" ? "active" : ""} onClick={() => setMode("signup")}>
-            {t("Create account")}
-          </button>
-        </div>
+        {single ? (
+          <h2 className="auth-sub">{mode === "forgot" ? t("Forgot your password?") : t("Choose a new password")}</h2>
+        ) : (
+          <div className="seg">
+            <button type="button" className={mode === "login" ? "active" : ""} onClick={() => switchTo("login")}>
+              {t("Log in")}
+            </button>
+            <button type="button" className={mode === "signup" ? "active" : ""} onClick={() => switchTo("signup")}>
+              {t("Create account")}
+            </button>
+          </div>
+        )}
         {invite === "valid" && mode === "signup" && (
           <div className="info">{t("You've been invited: your assistant is ready right after you create your account.")}</div>
         )}
-        {invite === "invalid" && (
+        {invite === "invalid" && !single && (
           <div className="info">{t("This invitation link has expired or is used up. You can still sign up; your account will be approved by the administrator.")}</div>
         )}
+        {features.google && !single && (
+          <>
+            <a className="btn block google-btn" href={googleHref}>
+              <Icon name="google" /> {t("Continue with Google")}
+            </a>
+            <div className="or">
+              <span>{t("or")}</span>
+            </div>
+          </>
+        )}
+        {mode === "forgot" && <p className="muted small">{t("Enter your email and we'll send you a link to choose a new password.")}</p>}
         {mode === "signup" && (
           <Field label={t("Your name (optional)")}>
             <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
           </Field>
         )}
-        <Field label={t("Email")}>
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" autoCapitalize="none" />
-        </Field>
-        <Field label={t("Password")} hint={mode === "signup" ? t("At least 8 characters") : undefined}>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete={mode === "signup" ? "new-password" : "current-password"}
-          />
-        </Field>
-        {mode === "signup" && (
+        {mode !== "reset" && (
+          <Field label={t("Email")}>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" autoCapitalize="none" />
+          </Field>
+        )}
+        {mode !== "forgot" && (
+          <Field label={mode === "reset" ? t("New password") : t("Password")} hint={mode === "login" ? undefined : t("At least 8 characters")}>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+            />
+          </Field>
+        )}
+        {(mode === "signup" || mode === "reset") && (
           <Field label={t("Repeat password")}>
             <input type="password" value={password2} onChange={(e) => setPassword2(e.target.value)} autoComplete="new-password" />
           </Field>
         )}
         <ErrorBox error={error} />
         {info && <div className="info">{info}</div>}
-        <button className="btn primary block" disabled={busy}>
-          {busy ? "…" : mode === "signup" ? t("Create account") : t("Log in")}
+        <button className="btn primary block" disabled={busy || (mode === "forgot" && info !== null)}>
+          {busy
+            ? "…"
+            : mode === "signup"
+              ? t("Create account")
+              : mode === "forgot"
+                ? t("Send me a link")
+                : mode === "reset"
+                  ? t("Save and log in")
+                  : t("Log in")}
         </button>
-        {mode === "signup" && <p className="muted small">{t("New accounts are approved by the administrator before they can chat.")}</p>}
+        {mode === "login" && features.email_reset && (
+          <button type="button" className="link-btn small" onClick={() => switchTo("forgot")}>
+            {t("Forgot your password?")}
+          </button>
+        )}
+        {single && (
+          <button
+            type="button"
+            className="link-btn small"
+            onClick={() => {
+              if (mode === "reset") cleanUrl("reset");
+              switchTo("login");
+            }}
+          >
+            {t("Back to log in")}
+          </button>
+        )}
+        {mode === "signup" && invite !== "valid" && <p className="muted small">{t("New accounts are approved by the administrator before they can chat.")}</p>}
       </form>
     </div>
   );

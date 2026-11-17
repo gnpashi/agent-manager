@@ -94,6 +94,10 @@ export type ChatAttachment = {
   size?: number;
   path?: string;
   error?: string;
+  // A reply quote ({type: "reply"}): which message this one answers.
+  message_id?: string;
+  role?: string;
+  excerpt?: string;
 };
 export type AssistantAction = {
   id: string;
@@ -177,6 +181,17 @@ export type SiteStatus = {
   skipped?: string[];
 };
 export type VoiceSettings = { key_masked: string; model: string };
+export type EmailSettings = {
+  host: string;
+  port: number;
+  username: string;
+  password_masked: string;
+  from_addr: string;
+  from_name: string;
+  security: "starttls" | "ssl" | "none";
+  configured: boolean;
+};
+export type GoogleSettings = { client_id: string; secret_masked: string; redirect_uri: string; portal_url: string };
 export type NetlifySettings = { token_masked: string; prefix: string; account?: { name: string } | null };
 
 export class ApiError extends Error {
@@ -292,6 +307,12 @@ export const api = {
   setPython: (id: string, enabled: boolean) => request<Agent>("POST", `/agents/${id}/tools/python`, { enabled }),
   sandboxStatus: () => request<{ ready: boolean; building: boolean; error: string; image: string }>("GET", "/sandbox/status"),
   unpublishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/unpublish`),
+  emailSettings: () => request<EmailSettings>("GET", "/settings/email"),
+  saveEmailSettings: (body: Partial<Omit<EmailSettings, "password_masked" | "configured">> & { password?: string }) =>
+    request<EmailSettings>("PUT", "/settings/email", body),
+  testEmail: (to: string) => request<{ ok: boolean }>("POST", "/settings/email/test", { to }),
+  googleSettings: () => request<GoogleSettings>("GET", "/settings/google"),
+  saveGoogleSettings: (body: { client_id: string; client_secret?: string }) => request<GoogleSettings>("PUT", "/settings/google", body),
   netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
   saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),
   users: () => request<import("./pages/UsersPage").PortalUser[]>("GET", "/users"),

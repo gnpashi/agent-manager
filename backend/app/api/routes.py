@@ -474,6 +474,70 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# ---------- email and Google sign-in (user portal) ----------
+class EmailSettingsIn(BaseModel):
+    host: str = ""
+    port: int = 587
+    username: str = ""
+    password: str | None = None  # None = keep, "" = remove
+    from_addr: str = ""
+    from_name: str = ""
+    security: str = "starttls"
+
+
+class EmailTestIn(BaseModel):
+    to: str
+
+
+class GoogleIn(BaseModel):
+    client_id: str = ""
+    client_secret: str | None = None  # None = keep
+
+
+@router.get("/settings/email", dependencies=[Depends(require_admin)])
+def get_email(db: Session = Depends(get_db)):
+    from ..services import mailer
+
+    return mailer.public_config(db)
+
+
+@router.put("/settings/email", dependencies=[Depends(require_admin)])
+def put_email(body: EmailSettingsIn, db: Session = Depends(get_db)):
+    from ..services import mailer
+
+    return mailer.save_config(db, body.model_dump())
+
+
+@router.post("/settings/email/test", dependencies=[Depends(require_admin)])
+async def test_email(body: EmailTestIn, db: Session = Depends(get_db)):
+    from ..services import mailer
+
+    try:
+        await asyncio.to_thread(mailer.send, db, body.to.strip(), "Agent Manager: test email",
+                                "Email works. Users can now reset forgotten passwords.")  # fmt: skip
+    except mailer.MailError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+@router.get("/settings/google", dependencies=[Depends(require_admin)])
+def get_google(db: Session = Depends(get_db)):
+    from ..services import google_auth, invites
+
+    cfg = google_auth.get_config(db)
+    base = invites.portal_url(db)
+    return {"client_id": cfg["client_id"], "secret_masked": crypto.mask(cfg["client_secret"]) if cfg["client_secret"] else "",
+            "redirect_uri": f"{base}/api/portal/google/callback" if base else "", "portal_url": base}  # fmt: skip
+
+
+@router.put("/settings/google", dependencies=[Depends(require_admin)])
+def put_google(body: GoogleIn, db: Session = Depends(get_db)):
+    from ..services import google_auth
+
+    google_auth.save_config(db, body.client_id, body.client_secret)
+    return get_google(db)
+
+
 # ---------- manager assistant ----------
 class AssistantConfigIn(BaseModel):
     agent_id: str

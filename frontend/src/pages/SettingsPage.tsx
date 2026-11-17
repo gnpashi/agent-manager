@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertSettings, NetlifySettings, VoiceSettings, api } from "../api";
+import { AlertSettings, EmailSettings, GoogleSettings, NetlifySettings, VoiceSettings, api } from "../api";
 import { ErrorBox, Field, SecretInput } from "../components";
 
 export default function SettingsPage() {
@@ -117,6 +117,8 @@ export default function SettingsPage() {
       </div>
       <NetlifySettingsCard />
       <VoiceSettingsCard />
+      <EmailSettingsCard />
+      <GoogleSettingsCard />
     </>
   );
 }
@@ -257,6 +259,223 @@ function VoiceSettingsCard() {
         )}
         <button className="btn primary" onClick={() => save(key.trim())} disabled={busy || !key.trim()}>
           {busy ? "Checking…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EmailSettingsCard() {
+  const [cfg, setCfg] = useState<EmailSettings | null>(null);
+  const [form, setForm] = useState({ host: "", port: 587, username: "", from_addr: "", from_name: "", security: "starttls" as EmailSettings["security"] });
+  const [password, setPassword] = useState("");
+  const [testTo, setTestTo] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .emailSettings()
+      .then((c) => {
+        setCfg(c);
+        setForm({ host: c.host, port: c.port, username: c.username, from_addr: c.from_addr, from_name: c.from_name, security: c.security });
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm((f) => ({ ...f, [k]: k === "port" ? Number(e.target.value) || 0 : e.target.value }));
+
+  function gmail() {
+    setForm((f) => ({ ...f, host: "smtp.gmail.com", port: 587, security: "starttls", from_addr: f.from_addr || f.username, username: f.username || f.from_addr }));
+  }
+
+  async function run(name: string, fn: () => Promise<void>) {
+    setBusy(name);
+    setError(null);
+    setInfo(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const save = () =>
+    run("save", async () => {
+      setCfg(await api.saveEmailSettings({ ...form, ...(password ? { password } : {}) }));
+      setPassword("");
+      setInfo("Saved. Send a test email to check it.");
+    });
+  const test = () =>
+    run("test", async () => {
+      await api.testEmail(testTo.trim());
+      setInfo(`Sent. Check ${testTo.trim()} (and its spam folder).`);
+    });
+  const remove = () =>
+    run("remove", async () => {
+      const c = await api.saveEmailSettings({ host: "", username: "", from_addr: "", from_name: "", password: "" });
+      setCfg(c);
+      setForm({ host: "", port: 587, username: "", from_addr: "", from_name: "", security: "starttls" });
+      setInfo("Removed. Password reset by email is off.");
+    });
+
+  return (
+    <div className="card form" style={{ marginTop: 20 }}>
+      <section>
+        <h3>Email (password reset)</h3>
+        <p className="muted small" style={{ margin: 0 }}>
+          With an email account here, users who forgot their password get a link by email to choose a new one. The password
+          stays here, encrypted.
+        </p>
+        <ol className="steps small">
+          <li>
+            Gmail: turn on 2-Step Verification, then create an app password at{" "}
+            <span className="mono">myaccount.google.com/apppasswords</span>.{" "}
+            <button type="button" className="link-btn" onClick={gmail}>
+              Fill in Gmail's server
+            </button>
+          </li>
+          <li>Enter your address and the 16-letter app password (not your Gmail password) and press Save.</li>
+          <li>Send a test email.</li>
+        </ol>
+        <div className="grid-2">
+          <Field label="SMTP server">
+            <input value={form.host} onChange={set("host")} placeholder="smtp.gmail.com" autoCapitalize="none" />
+          </Field>
+          <Field label="Port">
+            <input type="number" value={form.port} onChange={set("port")} />
+          </Field>
+          <Field label="Username">
+            <input value={form.username} onChange={set("username")} placeholder="you@gmail.com" autoCapitalize="none" autoComplete="off" />
+          </Field>
+          <Field label="Password / app password" hint={cfg?.password_masked ? `Current: ${cfg.password_masked}. Leave empty to keep it.` : undefined}>
+            <SecretInput value={password} onChange={(e) => setPassword(e.target.value)} />
+          </Field>
+          <Field label="From address">
+            <input value={form.from_addr} onChange={set("from_addr")} placeholder="you@gmail.com" autoCapitalize="none" />
+          </Field>
+          <Field label="From name (optional)">
+            <input value={form.from_name} onChange={set("from_name")} placeholder="My assistants" />
+          </Field>
+          <Field label="Security">
+            <select value={form.security} onChange={set("security")}>
+              <option value="starttls">STARTTLS (port 587)</option>
+              <option value="ssl">SSL/TLS (port 465)</option>
+              <option value="none">None</option>
+            </select>
+          </Field>
+        </div>
+      </section>
+      <ErrorBox error={error} />
+      {info && <div className="info">{info}</div>}
+      <div className="row end gap wrap">
+        {cfg?.configured && (
+          <button className="btn danger-ghost" onClick={remove} disabled={busy !== null}>
+            Remove
+          </button>
+        )}
+        <button className="btn primary" onClick={save} disabled={busy !== null || !form.host || !form.from_addr}>
+          {busy === "save" ? "Saving…" : "Save"}
+        </button>
+      </div>
+      {cfg?.configured && (
+        <div className="row gap wrap">
+          <input
+            type="email"
+            value={testTo}
+            onChange={(e) => setTestTo(e.target.value)}
+            placeholder="Send a test to…"
+            style={{ flex: 1, minWidth: 180 }}
+            autoCapitalize="none"
+          />
+          <button className="btn" onClick={test} disabled={busy !== null || !testTo.includes("@")}>
+            {busy === "test" ? "Sending…" : "Send test"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GoogleSettingsCard() {
+  const [cfg, setCfg] = useState<GoogleSettings | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .googleSettings()
+      .then((c) => {
+        setCfg(c);
+        setClientId(c.client_id);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+
+  async function save(body: { client_id: string; client_secret?: string }, done: string) {
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      setCfg(await api.saveGoogleSettings(body));
+      setSecret("");
+      setInfo(done);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card form" style={{ marginTop: 20 }}>
+      <section>
+        <h3>Sign in with Google</h3>
+        <p className="muted small" style={{ margin: 0 }}>
+          Adds a "Continue with Google" button to the user portal. New Google accounts wait for your approval like any
+          sign-up (or are approved at once with an invite link).
+        </p>
+        {!cfg?.portal_url && (
+          <div className="info">First set the portal's public address on the Invites page: Google needs it to send users back.</div>
+        )}
+        <ol className="steps small">
+          <li>
+            In <span className="mono">console.cloud.google.com</span>: APIs &amp; Services → OAuth consent screen (External),
+            then Credentials → Create credentials → OAuth client ID → Web application.
+          </li>
+          <li>
+            Under Authorized redirect URIs add:{" "}
+            {cfg?.redirect_uri ? <span className="mono" style={{ overflowWrap: "anywhere" }}>{cfg.redirect_uri}</span> : "(the portal address first)"}
+          </li>
+          <li>Copy the client ID and client secret here.</li>
+        </ol>
+        <Field label="Client ID">
+          <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="….apps.googleusercontent.com" autoCapitalize="none" autoComplete="off" />
+        </Field>
+        <Field label="Client secret" hint={cfg?.secret_masked ? `Current: ${cfg.secret_masked}. Leave empty to keep it.` : undefined}>
+          <SecretInput value={secret} onChange={(e) => setSecret(e.target.value)} />
+        </Field>
+      </section>
+      <ErrorBox error={error} />
+      {info && <div className="info">{info}</div>}
+      <div className="row end gap">
+        {cfg?.client_id && (
+          <button className="btn danger-ghost" onClick={() => save({ client_id: "", client_secret: "" }, "Removed. The Google button is gone.")} disabled={busy}>
+            Remove
+          </button>
+        )}
+        <button
+          className="btn primary"
+          onClick={() => save({ client_id: clientId.trim(), ...(secret.trim() ? { client_secret: secret.trim() } : {}) }, "Saved. The portal now shows \"Continue with Google\".")}
+          disabled={busy || !clientId.trim() || (!secret.trim() && !cfg?.secret_masked)}
+        >
+          {busy ? "Saving…" : "Save"}
         </button>
       </div>
     </div>

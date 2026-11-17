@@ -281,6 +281,24 @@ def delete_session(agent_id: str, session_id: str) -> int:
     return len(rows)
 
 
+def _reply_ref(agent_id: str, session_id: str, ref) -> dict | None:
+    """{type: reply, message_id, role, excerpt} for a message of this conversation."""
+    mid = str((ref or {}).get("message_id") or "") if isinstance(ref, dict) else ""
+    if not mid:
+        return None
+    db = _db()
+    try:
+        row = db.scalars(
+            select(ChatMessage).where(ChatMessage.agent_id == agent_id, ChatMessage.session_id == session_id, ChatMessage.message_id == mid)
+        ).first()
+    finally:
+        db.close()
+    if row is None:
+        return None
+    text = " ".join((row.content or "").split()) or "(a file)"
+    return {"type": "reply", "message_id": mid, "role": row.role, "excerpt": text[:280] + ("…" if len(text) > 280 else "")}
+
+
 def _snippet(text: str, q: str, width: int = 140) -> str:
     flat = " ".join(text.split())
     i = flat.lower().find(q.lower())
@@ -495,12 +513,19 @@ class ChatHub:
         voice = self._voice_attachment(s, payload.get("voice"))
         if voice is None and not content.strip() and not files:
             return
+        # A reply to an earlier message: the agent gets a quote of it (looked up
+        # here, not taken from the browser), the transcript keeps the link.
+        reply = await asyncio.to_thread(_reply_ref, s.agent_id, s.session_id, payload.get("reply"))
         s.turn_open, s.turn_started, s.answer = True, time.monotonic(), ""
         out_payload: dict = {"content": content}
         if voice is not None:
             out_payload["content"] = "[Voice message from the user, transcribed automatically; it may contain transcription mistakes:]\n" + content
+        if reply is not None:
+            whose = "your" if reply["role"] == "agent" else "my own"
+            out_payload["content"] = f'[Replying to {whose} earlier message: "{reply["excerpt"]}"]\n' + out_payload["content"]
         if files:
-            out_payload["content"] = (content + "\n\n" if content.strip() else "") + self._files_note(files)
+            body = out_payload["content"]
+            out_payload["content"] = (body + "\n\n" if body.strip() else "") + self._files_note(files)
             media = await asyncio.to_thread(self._inline_images, s, files)
             if media:
                 out_payload["media"] = media
@@ -509,14 +534,15 @@ class ChatHub:
             s.agent_id,
             s.session_id,
             "message.create",
-            {"message_id": mid, "content": content, "files": ([voice] if voice else []) + [self._public_file(s, f) for f in files]},
+            {"message_id": mid, "content": content,
+             "files": ([reply] if reply else []) + ([voice] if voice else []) + [self._public_file(s, f) for f in files]},  # fmt: skip
             "user",
         )
         # Echo to the other tabs on this session.
         await self._broadcast(
             s,
             {"type": "user.message", "payload": {"message_id": mid, "content": content,
-                                                 "attachments": ([voice] if voice else []) + [self._public_file(s, f) for f in files]}},  # fmt: skip
+                                                 "attachments": ([reply] if reply else []) + ([voice] if voice else []) + [self._public_file(s, f) for f in files]}},  # fmt: skip
         )
         await self._ensure_upstream(s)
         try:

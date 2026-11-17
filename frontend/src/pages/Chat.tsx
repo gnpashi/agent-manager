@@ -7,6 +7,7 @@ import { Icon } from "../icons";
 import { locale, t } from "../i18n";
 import { friendly } from "../friendly";
 import { PushState, disablePush, enablePush, pushState } from "../pwa";
+import { Activity, markSeen, unreadSessions } from "../unread";
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -128,6 +129,28 @@ function saveSession(agentId: string, sid: string) {
   }
 }
 
+// What you were typing, per conversation, kept until you send it.
+const draftKey = (agentId: string, sid: string) => `am-draft-${agentId}-${sid}`;
+function loadDraft(agentId: string, sid: string): string {
+  try {
+    return localStorage.getItem(draftKey(agentId, sid)) ?? "";
+  } catch {
+    return "";
+  }
+}
+function saveDraft(agentId: string, sid: string, text: string) {
+  try {
+    if (text.trim()) localStorage.setItem(draftKey(agentId, sid), text);
+    else localStorage.removeItem(draftKey(agentId, sid));
+  } catch {
+    /* private mode */
+  }
+}
+
+// The message you're answering: shown above the text box, quoted in the bubble.
+type ReplyTo = { message_id: string; role: string; excerpt: string };
+const excerptOf = (m: ChatMessage) => m.content.split(/\s+/).join(" ").trim().slice(0, 280) || t("(a file)");
+
 type Pending = { key: string; file: File; status: "uploading" | "done" | "error"; result?: Uploaded; error?: string; preview?: string };
 
 export type ChatAgent = Pick<Agent, "id" | "name" | "status" | "chat_enabled">;
@@ -137,6 +160,7 @@ export default function Chat({
   onEnable,
   sessionPrefix = "web-",
   defaultSession = "web",
+  activity,
 }: {
   agent: ChatAgent;
   // Admin only: turn on chat for an older agent. Without it, users see a short notice.
@@ -144,6 +168,8 @@ export default function Chat({
   // Conversations this viewer may use (the portal enforces the same prefix server-side).
   sessionPrefix?: string;
   defaultSession?: string;
+  // Portal: when each conversation last got an answer, for "new" markers.
+  activity?: Activity;
 }) {
   const newSessionId = () => `${sessionPrefix}${randomId()}`;
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -159,7 +185,8 @@ export default function Chat({
   const [typing, setTyping] = useState(false);
   // The server says the agent hasn't finished the last message (survives reloads).
   const [working, setWorking] = useState(false);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => loadDraft(agent.id, sessionId));
+  const [replyTo, setReplyTo] = useState<ReplyTo | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [enabling, setEnabling] = useState(false);
@@ -221,6 +248,42 @@ export default function Chat({
   const loadSessions = useCallback(() => {
     api.chatSessions(agent.id).then(setSessions).catch(() => {});
   }, [agent.id]);
+
+  // Drafts: switching conversations brings back what you'd typed there.
+  const draftFor = useRef(`${agent.id}/${sessionId}`);
+  useEffect(() => {
+    const k = `${agent.id}/${sessionId}`;
+    if (draftFor.current === k) return;
+    draftFor.current = k;
+    setText(loadDraft(agent.id, sessionId));
+    setReplyTo(null);
+    requestAnimationFrame(() => textareaRef.current && fitHeight(textareaRef.current));
+  }, [agent.id, sessionId]);
+  useEffect(() => {
+    if (draftFor.current === `${agent.id}/${sessionId}`) saveDraft(agent.id, sessionId, text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+
+  // "New" markers: the conversation on screen counts as seen.
+  const [, setSeenTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setSeenTick((n) => n + 1);
+    window.addEventListener("am:seen", bump);
+    return () => window.removeEventListener("am:seen", bump);
+  }, []);
+  useEffect(() => {
+    if (!activity) return;
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      const last = messages.length ? messages[messages.length - 1].created_at : undefined;
+      markSeen(agent.id, sessionId, last ?? undefined);
+    };
+    look();
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, [activity, agent.id, sessionId, messages]);
+  const unread = activity ? unreadSessions(activity, agent.id) : new Set<string>();
+  unread.delete(sessionId);
 
   // History + live connection for the current session.
   useEffect(() => {
@@ -516,6 +579,20 @@ export default function Chat({
   // Offline is fine: the message waits in the outbox.
   const canSend = !uploading && (text.trim().length > 0 || ready.length > 0);
 
+  const replyToMessage = useCallback((m: ChatMessage) => {
+    setReplyTo({ message_id: m.message_id, role: m.role, excerpt: excerptOf(m) });
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+  // Tapping a quote shows the message it answers (when it's loaded).
+  const showMessage = useCallback((mid: string) => {
+    const el = listRef.current?.querySelector(`[data-mid="${CSS.escape(mid)}"]`);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 2000);
+  }, []);
+
   /** Send now if connected, else keep it for when the connection is back. */
   function deliver(id: string, payload: Record<string, unknown>, message: ChatMessage) {
     const ws = wsRef.current;
@@ -535,16 +612,23 @@ export default function Chat({
     const files = m.attachments
       .filter((a) => !isAudio(a) && a.path)
       .map((a) => ({ path: a.path!, name: a.filename, size: a.size ?? 0, content_type: a.content_type ?? "" }));
+    const quote = m.attachments.find(isReply);
     const copy: ChatMessage = { ...m, message_id: id, pending: true, queued: false, created_at: new Date().toISOString() };
     stick.current = true;
     setMessages((list) => [...list, copy]);
-    deliver(id, { content: m.content, ...(voice ? { voice } : {}), ...(files.length ? { files } : {}) }, copy);
+    deliver(
+      id,
+      { content: m.content, ...(voice ? { voice } : {}), ...(files.length ? { files } : {}), ...(quote ? { reply: { message_id: quote.message_id } } : {}) },
+      copy,
+    );
   }
 
   /** Put a previous message back in the composer to change and send it again. */
   function editMessage(m: ChatMessage) {
     setText(m.content);
-    const files = m.attachments.filter((a) => !isAudio(a) && a.path);
+    const quote = m.attachments.find(isReply);
+    if (quote?.message_id) setReplyTo({ message_id: quote.message_id, role: quote.role ?? "", excerpt: quote.excerpt ?? "" });
+    const files = m.attachments.filter((a) => !isAudio(a) && !isReply(a) && a.path);
     if (files.length)
       setPending((p) => [
         ...p,
@@ -698,13 +782,15 @@ export default function Chat({
           path: p.result!.path,
         })),
       };
+    if (replyTo) message.attachments.unshift({ type: "reply", url: "", filename: "", ...replyTo });
     setMessages((list) => [...list, message]);
     // What's stored for later must not point at this page's temporary image previews.
-    deliver(id, { content: text, files }, {
+    deliver(id, { content: text, files, ...(replyTo ? { reply: { message_id: replyTo.message_id } } : {}) }, {
       ...message,
       attachments: message.attachments.map((a) => (a.url.startsWith("blob:") ? { ...a, url: api.fileUrl(agent.id, a.path!) } : a)),
     });
     setText("");
+    setReplyTo(null);
     setPending((p) => p.filter((x) => x.status !== "done"));
     stick.current = true;
     // Keep the keyboard open and shrink the box back to one line.
@@ -798,6 +884,7 @@ export default function Chat({
         <button className="btn sm chat-title" onClick={() => setPanel((v) => !v)} aria-expanded={panel} title={t("Conversations: switch, search, rename, delete")}>
           <Icon name="menu" />
           <span className="chat-title-text">{sessionTitle(sessionOptions.find((s) => s.session_id === sessionId))}</span>
+          {unread.size > 0 && <span className="new-dot" aria-label={t("New answers in other conversations")} />}
         </button>
         <button className="btn sm" onClick={() => setSessionId(newSessionId())} title={t("Start a new conversation (the agent starts without this conversation's context)")}>
           {t("+ New")}<span className="hide-phone">{t("chat")}</span>
@@ -814,6 +901,7 @@ export default function Chat({
           top={headRef.current?.offsetHeight ?? 49}
           sessions={sessionOptions}
           current={sessionId}
+          unread={unread}
           onClose={() => setPanel(false)}
           onOpen={(sid, mid) => {
             setPanel(false);
@@ -862,6 +950,8 @@ export default function Chat({
               m={it.m}
               // The last message you sent, once the agent is done: send again or change it.
               actions={it.m.message_id === lastUserId && !typing && !awaiting && !it.m.pending ? { resend, edit: editMessage } : undefined}
+              onReply={it.m.role === "user" || it.m.role === "agent" ? replyToMessage : undefined}
+              onQuote={showMessage}
             />
           ),
         )}
@@ -902,6 +992,18 @@ export default function Chat({
         </div>
       )}
 
+      {replyTo && recStart === null && (
+        <div className="reply-bar">
+          <Icon name="reply" size={15} className="icon inline" />
+          <div className="reply-bar-text" dir="auto">
+            <b>{replyTo.role === "user" ? t("Replying to yourself") : t("Replying to {name}", { name: agent.name })}</b>
+            <span>{replyTo.excerpt}</span>
+          </div>
+          <button className="chip-x" onClick={() => setReplyTo(null)} aria-label={t("Cancel reply")}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      )}
       {failedVoice && (
         <div className="voice-failed">
           <span>
@@ -1065,7 +1167,17 @@ const Steps = memo(function Steps({ steps }: { steps: ChatMessage[] }) {
 type MessageActions = { resend: (m: ChatMessage) => void; edit: (m: ChatMessage) => void };
 
 // Memoized: a new message re-renders only itself, not the whole conversation.
-const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?: MessageActions }) {
+const Message = memo(function Message({
+  m,
+  actions,
+  onReply,
+  onQuote,
+}: {
+  m: ChatMessage;
+  actions?: MessageActions;
+  onReply?: (m: ChatMessage) => void;
+  onQuote?: (messageId: string) => void;
+}) {
   const html = useMemo(() => (m.role === "agent" && m.content ? renderMarkdown(m.content) : ""), [m.role, m.content]);
   if (m.role === "system")
     return (
@@ -1083,10 +1195,17 @@ const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?
   const placeholder = m.role === "agent" && (m.content === "…" || m.content === "") && !m.attachments?.length;
   // A voice message: the player first, its transcription under it.
   const voice = (m.attachments ?? []).filter(isAudio);
-  const others = (m.attachments ?? []).filter((a) => !isAudio(a));
+  const quote = (m.attachments ?? []).find(isReply);
+  const others = (m.attachments ?? []).filter((a) => !isAudio(a) && !isReply(a));
   return (
     <div className={`msg ${m.role} ${m.pending ? "pending" : ""}`} data-mid={m.message_id}>
       <div className="bubble">
+        {quote && (
+          <button type="button" className="quote" dir="auto" onClick={() => quote.message_id && onQuote?.(quote.message_id)}>
+            <span className="quote-who">{quote.role === "user" ? t("You") : t("Agent")}</span>
+            <span className="quote-text">{quote.excerpt}</span>
+          </button>
+        )}
         {voice.map((a, i) => (
           <Attachment key={`v${i}`} a={a} />
         ))}
@@ -1122,6 +1241,11 @@ const Message = memo(function Message({ m, actions }: { m: ChatMessage; actions?
           <span>{t("Transcribing…")}</span>
         ) : (
           <span title={m.created_at ? new Date(m.created_at).toLocaleString(locale) : undefined}>{msgTime(m.created_at)}</span>
+        )}
+        {onReply && !m.pending && !placeholder && (
+          <button type="button" className="msg-copy" onClick={() => onReply(m)} title={t("Reply to this message")} aria-label={t("Reply")}>
+            <Icon name="reply" size={13} />
+          </button>
         )}
         {actions && (
           <>
@@ -1196,6 +1320,7 @@ function SessionsPanel({
   top,
   sessions,
   current,
+  unread,
   onClose,
   onOpen,
   canOpen,
@@ -1206,6 +1331,7 @@ function SessionsPanel({
   top: number;
   sessions: ChatSession[];
   current: string;
+  unread?: Set<string>;
   onClose: () => void;
   onOpen: (sessionId: string, messageId?: string) => void;
   canOpen: (sessionId: string) => boolean;
@@ -1343,7 +1469,10 @@ function SessionsPanel({
             ) : (
               <div key={s.session_id} className={`session-row ${s.session_id === current ? "active" : ""}`}>
                 <button className="session-open" onClick={() => onOpen(s.session_id)}>
-                  <span className="session-name">{sessionTitle(s)}</span>
+                  <span className="session-name">
+                    {unread?.has(s.session_id) && <span className="new-dot" aria-label={t("New")} />}
+                    {sessionTitle(s)}
+                  </span>
                   <span className="muted small">{when(s.updated_at)}</span>
                 </button>
                 {s.messages > 0 && (
@@ -1435,6 +1564,7 @@ function NotifyButton() {
   );
 }
 
+const isReply = (a: ChatAttachment) => a.type === "reply";
 const isAudio = (a: ChatAttachment) => a.type === "audio" || (a.content_type ?? "").startsWith("audio/");
 
 function Attachment({ a }: { a: ChatAttachment }) {

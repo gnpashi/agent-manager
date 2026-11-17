@@ -1936,3 +1936,127 @@ input.secret {
     height: calc(100dvh - 260px);
   }
 }
+
+/* Replies: the quote in a bubble and the bar above the text box. */
+.quote {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border: none;
+  border-inline-start: 3px solid var(--primary);
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 0.85em;
+  text-align: start;
+  cursor: pointer;
+}
+.quote-who {
+  font-weight: 600;
+  opacity: 0.85;
+}
+.quote-text,
+.reply-bar-text span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.reply-bar-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 3px solid var(--primary);
+  padding-inline-start: 8px;
+}
+.reply-bar-text span {
+  color: var(--muted);
+}
+/* "New" markers. */
+.new-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  margin-inline: 4px;
+  flex: none;
+  vertical-align: middle;
+}
+/* Sign-in extras: Google, "or", forgot password. */
+.card.login .link-btn {
+  align-self: center;
+  font-size: 13px;
+}
+.auth-sub {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.google-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+.or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+/* My account. */
+.account-title {
+  margin: 0;
+  font-size: 1rem;
+}
+.account-body {
+  display: grid;
+  gap: 18px;
+  max-width: 560px;
+}
+.account-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.account-section h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+.account-section p {
+  margin: 0;
+}
+.account-section .btn {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+}
+.danger-zone h3 {
+  color: var(--danger);
+}

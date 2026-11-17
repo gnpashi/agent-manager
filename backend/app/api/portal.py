@@ -178,26 +178,8 @@ def register(body: RegisterIn, request: Request, bg: BackgroundTasks, db: Sessio
     if body.invite:
         # An invite link: approved at once, with a new agent of their own. If the
         # link has expired or is used up, it's an ordinary sign-up.
-        from ..models import Event
-        from ..services import invites
-        from ..services.agent_service import AgentError
-
-        inv = invites.by_token(db, body.invite)
-        if inv is not None:
-            try:
-                agent = invites.redeem(db, _svc(db), inv, user)
-            except (invites.InviteError, AgentError) as e:
-                log.warning("invite sign-up for %s fell back to approval: %s", email, e)
-                db.rollback()
-            else:
-                user.status = UserStatus.APPROVED
-                user.approved_at = datetime.now(timezone.utc)
-                db.add(Event(agent_id=agent.id, agent_name=agent.name, action="invite_used",
-                             details=f"{email} via {inv.label or 'invite'} ({inv.used}/{inv.max_agents})"))  # fmt: skip
-                db.commit()
-                bg.add_task(_provision_bg, agent.id)
-                notify(db, f"👤 {email} signed up with the invite {inv.label or ''}: agent {agent.name} is being created.")
-                return {"status": UserStatus.APPROVED, "invite": "used"}
+        if _join_with_invite(db, bg, user, body.invite):
+            return {"status": UserStatus.APPROVED, "invite": "used"}
         notify(db, f"👤 New sign-up waiting for approval: {email} (the invite link was not valid)")
         return {"status": UserStatus.PENDING, "invite": "invalid"}
 
@@ -246,6 +228,7 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
         "agents": [_agent_info(a) for a in agents],
         "agent": _agent_info(agents[0]) if agents else None,  # older clients
         "session_prefix": session_prefix(user),
+        "has_password": not user.password_hash.startswith("!"),
     }
 
 
@@ -494,3 +477,319 @@ async def chat_ws(ws: WebSocket, agent_id: str, session_id: str = ""):
         await ws.close(code=4401)
         return
     await run_chat_socket(ws, agent_id, session_id)
+
+
+# --------------------------------------------------------------- account
+NO_PASSWORD = "!no-password"  # accounts made with Google until they set one
+
+
+def _sign_in(request: Request, db: Session, user: User) -> None:
+    request.session.clear()
+    request.session.update({"uid": user.id, "pw": _pw_tag(user)})
+    user.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def _portal_url(request: Request, db: Session) -> str:
+    from ..services import invites
+
+    return invites.portal_url(db) or str(request.base_url).rstrip("/")
+
+
+def _password_ok(user: User, password: str) -> bool:
+    try:
+        return _ph.verify(user.password_hash, password)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+
+
+@router.get("/portal/features")
+def features(db: Session = Depends(get_db)):
+    """What the sign-in page can offer."""
+    from ..services import google_auth, mailer
+
+    return {"google": google_auth.configured(db), "email_reset": mailer.configured(db)}
+
+
+class PasswordChangeIn(BaseModel):
+    current: str = Field(default="", max_length=200)
+    new: str = Field(max_length=200)
+
+
+@router.post("/portal/password")
+def change_password(body: PasswordChangeIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Change (or, after signing up with Google, set) the password. Other
+    devices are signed out; this one stays signed in."""
+    if not user.password_hash.startswith("!") and not _password_ok(user, body.current):
+        raise HTTPException(400, "The current password is wrong")
+    if len(body.new) < MIN_PASSWORD:
+        raise HTTPException(400, f"Use a password of at least {MIN_PASSWORD} characters")
+    user.password_hash = _ph.hash(body.new)
+    db.commit()
+    _sign_in(request, db, user)
+    return {"ok": True}
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(max_length=254)
+
+
+def _reset_serializer():
+    import hashlib
+
+    from itsdangerous import URLSafeTimedSerializer
+
+    secret = hashlib.sha256(f"reset:{get_settings().session_secret}".encode()).hexdigest()
+    return URLSafeTimedSerializer(secret, salt="password-reset")
+
+
+def _send_reset(user_id: str, link_base: str) -> None:
+    from ..services import mailer
+
+    db = session_factory()()
+    try:
+        user = db.get(User, user_id)
+        token = _reset_serializer().dumps({"uid": user.id, "pw": _pw_tag(user)})
+        link = f"{link_base}/?reset={token}"
+        title = get_settings().portal_title
+        mailer.send(
+            db, user.email, f"{title}: reset your password / איפוס סיסמה",
+            f"To choose a new password, open this link (valid for an hour):\n{link}\n\n"
+            f"כדי לבחור סיסמה חדשה, פתחו את הקישור (בתוקף לשעה):\n{link}\n\n"
+            "If you didn't ask for this, ignore this email. / אם לא ביקשתם, אפשר להתעלם מהמייל.",
+        )  # fmt: skip
+    except Exception:  # noqa: BLE001 - never tell the requester whether it worked
+        log.exception("password reset email failed")
+    finally:
+        db.close()
+
+
+@router.post("/portal/forgot")
+def forgot(body: ForgotIn, request: Request, bg: BackgroundTasks, db: Session = Depends(get_db)):
+    """Email a reset link. The answer is the same whether or not the email has
+    an account."""
+    _check_csrf(request)
+    email = body.email.strip().lower()
+    if _limited(f"forgot-ip:{client_ip(request)}", 10, 3600) or _limited(f"forgot:{email}", 3, 3600):
+        raise HTTPException(429, "Too many attempts. Try again in a few minutes.")
+    from ..services import mailer
+
+    if not mailer.configured(db):
+        raise HTTPException(503, "Password reset by email isn't available. Ask the administrator.")
+    user = db.scalars(select(User).where(User.email == email)).first()
+    if user is not None and user.status != UserStatus.DISABLED:
+        bg.add_task(_send_reset, user.id, _portal_url(request, db))
+    return {"ok": True}
+
+
+class ResetIn(BaseModel):
+    token: str = Field(max_length=500)
+    password: str = Field(max_length=200)
+
+
+@router.post("/portal/reset")
+def reset_password(body: ResetIn, request: Request, db: Session = Depends(get_db)):
+    """A reset link works once (it's tied to the old password) and for an hour."""
+    from itsdangerous import BadData
+
+    _check_csrf(request)
+    try:
+        data = _reset_serializer().loads(body.token, max_age=3600)
+    except BadData:
+        raise HTTPException(400, "This reset link has expired or was already used. Ask for a new one.") from None
+    user = db.get(User, data.get("uid", ""))
+    if user is None or data.get("pw") != _pw_tag(user) or user.status == UserStatus.DISABLED:
+        raise HTTPException(400, "This reset link has expired or was already used. Ask for a new one.")
+    if len(body.password) < MIN_PASSWORD:
+        raise HTTPException(400, f"Use a password of at least {MIN_PASSWORD} characters")
+    user.password_hash = _ph.hash(body.password)
+    db.commit()
+    _sign_in(request, db, user)
+    return me(user, db)
+
+
+# --------------------------------------------------------------- sign in with Google
+def _google_redirect(request: Request, db: Session) -> str:
+    return f"{_portal_url(request, db)}/api/portal/google/callback"
+
+
+@router.get("/portal/google/start")
+def google_start(request: Request, invite: str = "", db: Session = Depends(get_db)):
+    import secrets
+
+    from fastapi.responses import RedirectResponse
+
+    from ..services import google_auth
+
+    if not google_auth.configured(db):
+        raise HTTPException(404, "Not found")
+    state = secrets.token_urlsafe(16)
+    request.session["google"] = {"state": state, "invite": invite[:64]}
+    return RedirectResponse(google_auth.auth_url(db, _google_redirect(request, db), state), status_code=302)
+
+
+@router.get("/portal/google/callback")
+def google_callback(request: Request, bg: BackgroundTasks, code: str = "", state: str = "", db: Session = Depends(get_db)):
+    from fastapi.responses import RedirectResponse
+
+    from ..services import google_auth
+
+    home = _portal_url(request, db) + "/"
+    saved = request.session.pop("google", None) or {}
+    if not code or not state or state != saved.get("state"):
+        return RedirectResponse(home + "?signin=failed", status_code=302)
+    try:
+        account = google_auth.exchange(db, code, _google_redirect(request, db))
+    except google_auth.GoogleError as e:
+        log.warning("Google sign-in failed: %s", e)
+        return RedirectResponse(home + "?signin=failed", status_code=302)
+    user = db.scalars(select(User).where(User.email == account["email"])).first()
+    if user is None:
+        user = User(email=account["email"], name=account["name"], password_hash=NO_PASSWORD)
+        db.add(user)
+        db.commit()
+        if not _join_with_invite(db, bg, user, saved.get("invite", "")):
+            notify(db, f"👤 New sign-up (Google) waiting for approval: {user.email}")
+    elif user.status == UserStatus.DISABLED:
+        return RedirectResponse(home + "?signin=disabled", status_code=302)
+    _sign_in(request, db, user)
+    return RedirectResponse(home, status_code=302)
+
+
+def _join_with_invite(db: Session, bg: BackgroundTasks, user: User, token: str) -> bool:
+    """Approve the new user and create their agent if the invite still works."""
+    if not token:
+        return False
+    from ..models import Event
+    from ..services import invites
+    from ..services.agent_service import AgentError
+
+    inv = invites.by_token(db, token)
+    if inv is None:
+        return False
+    try:
+        agent = invites.redeem(db, _svc(db), inv, user)
+    except (invites.InviteError, AgentError) as e:
+        log.warning("invite sign-up for %s fell back to approval: %s", user.email, e)
+        db.rollback()
+        return False
+    user.status = UserStatus.APPROVED
+    user.approved_at = datetime.now(timezone.utc)
+    db.add(Event(agent_id=agent.id, agent_name=agent.name, action="invite_used", details=f"{user.email} via {inv.label or 'invite'} ({inv.used}/{inv.max_agents})"))
+    db.commit()
+    bg.add_task(_provision_bg, agent.id)
+    notify(db, f"👤 {user.email} signed up with the invite {inv.label or ''}: agent {agent.name} is being created.")
+    return True
+
+
+# --------------------------------------------------------------- my data
+def _owned_agents(db: Session, user: User) -> list[Agent]:
+    ids = [o.agent_id for o in db.scalars(select(AgentOwner).where(AgentOwner.user_id == user.id))]
+    return [a for a in (db.get(Agent, i) for i in ids) if a]
+
+
+@router.get("/portal/activity")
+def activity(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """When each of the user's conversations last got a message (for "new"
+    markers): {agent_id: {session_id: time}}."""
+    from sqlalchemy import func
+
+    from ..models import ChatMessage
+
+    out: dict = {}
+    prefix = session_prefix(user)
+    for a in _owned_agents(db, user):
+        rows = db.execute(
+            select(ChatMessage.session_id, func.max(ChatMessage.created_at))
+            .where(ChatMessage.agent_id == a.id, ChatMessage.session_id.startswith(prefix), ChatMessage.role != "user")
+            .group_by(ChatMessage.session_id)
+        ).all()
+        out[a.id] = {sid: (ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts).isoformat() for sid, ts in rows}
+    return out
+
+
+@router.get("/portal/export")
+def export_data(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Everything of the user's, in one zip: their account, each agent's
+    conversations (readable and as JSON), the files sent in chat and the
+    agent's workspace (files, notes, memory, website)."""
+    import io
+    import json
+    import os
+    import tarfile
+    import zipfile
+
+    from fastapi.responses import Response as FileOut
+
+    from ..services import chat
+
+    prefix = session_prefix(user)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("account.json", json.dumps({"email": user.email, "name": user.name, "status": user.status,
+                                               "created_at": user.created_at.isoformat() if user.created_at else None}, indent=2))  # fmt: skip
+        for a in _owned_agents(db, user):
+            base = f"{a.name}/"
+            for s in chat.sessions(a.id, prefix):
+                msgs = chat.history(a.id, s["session_id"], limit=100000)
+                z.writestr(f"{base}conversations/{s['session_id']}.json", json.dumps({"title": s["title"], "messages": msgs}, ensure_ascii=False, indent=2))
+                lines = [f"# {s['title'] or s['session_id']}", ""]
+                for m in msgs:
+                    if m["kind"] in ("thought", "tool_calls", "placeholder"):
+                        continue
+                    who = {"user": "You", "agent": a.name}.get(m["role"], m["role"])
+                    lines += [f"**{who}** ({m['created_at'][:16].replace('T', ' ')}):", m["content"], ""]
+                    for att in m["attachments"] or []:
+                        lines.append(f"[file: {att.get('filename', '')}]")
+                z.writestr(f"{base}conversations/{s['session_id']}.md", "\n".join(lines))
+                for m in msgs:
+                    for att in m["attachments"] or []:
+                        stored = chat.STORED_FILE_RE.search(str(att.get("url") or ""))
+                        p = os.path.join(get_settings().chat_files_dir, a.id, stored.group(1)) if stored else ""
+                        if p and os.path.isfile(p):
+                            z.write(p, f"{base}chat-files/{stored.group(1)}")
+            if a.container_id:
+                try:
+                    raw = _svc(db).docker.get_archive(a.container_id, "/root/.picoclaw/workspace")
+                    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+                        for m in tar:
+                            rel = m.name.split("/", 1)[1] if "/" in m.name else ""
+                            if m.isfile() and rel and not rel.startswith("skills/"):
+                                z.writestr(f"{base}workspace/{rel}", tar.extractfile(m).read())
+                except Exception:  # noqa: BLE001 - agent stopped or gone: the rest still comes
+                    log.exception("export: workspace of %s not included", a.name)
+    return FileOut(buf.getvalue(), media_type="application/zip",
+                   headers={"Content-Disposition": 'attachment; filename="my-data.zip"'})  # fmt: skip
+
+
+class DeleteAccountIn(BaseModel):
+    password: str = Field(default="", max_length=200)
+    confirm: str = Field(default="", max_length=254)
+
+
+@router.post("/portal/delete-account")
+async def delete_account(body: DeleteAccountIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Delete the account and everything of it: the user's agents (with their
+    conversations, files, memory and website) and the account itself."""
+    import asyncio
+
+    from ..models import Event
+    from ..services import push
+
+    if user.password_hash.startswith("!"):
+        if body.confirm.strip().lower() != user.email:
+            raise HTTPException(400, "Type your email address to confirm")
+    elif not _password_ok(user, body.password):
+        raise HTTPException(400, "The password is wrong")
+    names = []
+    for a in _owned_agents(db, user):
+        names.append(a.name)
+        await asyncio.to_thread(_svc(db).delete, a.id)
+    push.delete_owner(db, f"user:{user.id}")
+    db.add(Event(action="account_deleted", details=f"{user.email} deleted their account ({len(names)} agents)"))
+    email = user.email
+    db.delete(user)
+    db.commit()
+    request.session.clear()
+    notify(db, f"🗑 {email} deleted their account and {len(names)} agent(s).")
+    return {"ok": True}
