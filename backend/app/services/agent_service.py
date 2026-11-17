@@ -103,6 +103,19 @@ def _config_files(agent: Agent) -> dict[str, bytes]:
     return {"config.json": render_config(cfg), ".security.yml": SECURITY_YML}
 
 
+# Manager tools (MCP) an agent may use. The connection exists when any is on
+# (secret "mcp_token"); flags are stored with the agent's secrets so backups
+# carry them. Agents from before the flags: the token alone means publishing.
+def has_tool(agent: Agent, tool: str) -> bool:
+    if not _secret(agent, "mcp_token"):
+        return False
+    if tool == "publish":
+        return not _secret(agent, "flag_no_publish")
+    if tool == "python":
+        return bool(_secret(agent, "flag_python"))
+    return False
+
+
 def config_rev() -> str:
     """Changes when the manager writes agent configs differently, so existing
     agents are brought up to date once (see AgentService.bring_up_to_date)."""
@@ -589,7 +602,7 @@ class AgentService:
         else:
             desc = "Build websites in the site/ folder (site/index.html is the home page); the user publishes them"
             status = "Your website is not published yet."
-        if _secret(agent, "mcp_token"):
+        if has_tool(agent, "publish"):
             publish_line = (
                 "To publish (or update) the site, call the `publish_website` tool: it uploads `site/` and returns the "
                 "public address. Each publish replaces the live site with what is in `site/` at that moment. "
@@ -888,16 +901,12 @@ Maintained by Agent Manager. Do not edit.
             self.db.commit()
         return {**self.site_status(agent_id), "skipped": info["skipped"], "warning": warning}
 
-    def set_self_publish(self, agent_id: str, enabled: bool) -> Agent:
-        """Give (or take away) the agent's publish_website tool. Restarts it."""
+    def set_tools(self, agent_id: str, *, publish: bool | None = None, python: bool | None = None) -> Agent:
+        """Turn the agent's manager tools on or off (publish_website, run_python).
+        PicoClaw reads the tool list when it starts, so this restarts it."""
         agent = self.get(agent_id)
         cid = self._require_container(agent)
-        has = bool(_secret(agent, "mcp_token"))
-        if enabled and not has:
-            _set_secret(agent, "mcp_token", _new_pico_token())
-        elif not enabled and has:
-            agent.secrets = [s for s in agent.secrets if s.kind != "mcp_token"]
-        _event(self.db, agent, "self_publish", "on" if enabled else "off")
+        self.apply_tool_flags(agent, publish=publish, python=python)
         self.db.commit()
         self._write_config(agent, cid)
         self.ensure_website_skill(agent)
@@ -905,6 +914,29 @@ Maintained by Agent Manager. Do not edit.
             self.docker.restart(cid)
             self._await_health(agent, "restarted")
         return agent
+
+    def apply_tool_flags(self, agent: Agent, *, publish: bool | None = None, python: bool | None = None) -> None:
+        """Set the flags (no restart); the MCP connection exists while any tool is on."""
+        want_publish = has_tool(agent, "publish") if publish is None else publish
+        want_python = has_tool(agent, "python") if python is None else python
+        drop = {"flag_no_publish", "flag_python"}
+        if not (want_publish or want_python):
+            drop.add("mcp_token")
+        agent.secrets = [s for s in agent.secrets if s.kind not in drop]
+        if want_publish or want_python:
+            if not _secret(agent, "mcp_token"):
+                _set_secret(agent, "mcp_token", _new_pico_token())
+            if not want_publish:
+                _set_secret(agent, "flag_no_publish", "1")
+            if want_python:
+                _set_secret(agent, "flag_python", "1")
+        for name, value in (("self_publish", publish), ("python", python)):
+            if value is not None:
+                _event(self.db, agent, name, "on" if value else "off")
+
+    def set_self_publish(self, agent_id: str, enabled: bool) -> Agent:
+        """Give (or take away) the agent's publish_website tool. Restarts it."""
+        return self.set_tools(agent_id, publish=enabled)
 
     def unpublish_site(self, agent_id: str) -> dict:
         from . import netlify

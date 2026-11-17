@@ -15,7 +15,7 @@ from ..settings import get_settings
 
 log = logging.getLogger(__name__)
 PORTAL_URL_KEY = "portal_url"
-FIELDS = ("provider", "model", "api_base", "mem_limit", "cpus", "exec_enabled", "self_publish", "name_prefix", "welcome", "starters")
+FIELDS = ("provider", "model", "api_base", "mem_limit", "cpus", "exec_enabled", "self_publish", "python", "name_prefix", "welcome", "starters")
 
 
 class InviteError(Exception):
@@ -176,8 +176,7 @@ def redeem(db: Session, svc, inv: Invite, user: User) -> Agent:
     except Exception:
         _release(db, inv)
         raise
-    if s.get("self_publish") is False:
-        agent.secrets = [x for x in agent.secrets if x.kind != "mcp_token"]
+    svc.apply_tool_flags(agent, publish=s.get("self_publish") is not False, python=bool(s.get("python")))
     db.add(AgentOwner(agent_id=agent.id, user_id=user.id))
     db.commit()
     if s.get("welcome") or s.get("starters"):

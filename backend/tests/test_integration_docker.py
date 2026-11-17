@@ -675,3 +675,80 @@ def test_real_docker_reminders_and_stop():
     finally:
         svc.delete(agent.id)
         db.close()
+
+
+def test_real_docker_python_sandbox(token, monkeypatch):
+    """run_python: sees the workspace (reads and writes the user's files),
+    never the agent's keys; time limits; nothing left behind. Needs the sandbox
+    image (built by the manager on first use)."""
+    import asyncio
+
+    from app.api import mcp
+    from app.services import sandbox
+    from app.services.agent_service import has_tool
+
+    s = get_settings()
+    if os.environ.get("SANDBOX_TEST_BASE_IMAGE"):
+        monkeypatch.setattr(s, "sandbox_base_image", os.environ["SANDBOX_TEST_BASE_IMAGE"])
+        monkeypatch.setattr(s, "sandbox_ca_file", os.environ.get("SANDBOX_TEST_CA_FILE", ""))
+    if not sandbox.image_ready():
+        pytest.skip("no sandbox image here (set SANDBOX_TEST_BASE_IMAGE to build it)")
+
+    d = DockerService()
+    db = session_factory()()
+    svc = AgentService(db, d)
+    agent = svc.create(name="it-python", description="", provider="deepseek", model="deepseek-chat", api_key="sk-secret-llm-key",
+                       api_base="", telegram_token="", allow_from=[])  # fmt: skip
+    try:
+        svc.provision(agent.id)
+        db.refresh(agent)
+        assert agent.status == "running", agent.status_detail
+        assert not has_tool(agent, "python")
+        svc.set_tools(agent.id, python=True)
+        assert has_tool(agent, "python") and has_tool(agent, "publish")
+        d.write_files(agent.container_id, {"workspace/uploads/sales.csv": b"month,amount\njan,10\nfeb,32\n"})
+
+        async def call(method, **params):
+            return await mcp._handle(agent.id, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+        tools = asyncio.run(call("tools/list"))["result"]["tools"]
+        assert {t["name"] for t in tools} == {"publish_website", "website_status", "run_python"}
+
+        code = """
+import os, pandas as pd, matplotlib.pyplot as plt
+df = pd.read_csv("uploads/sales.csv")
+print("total", df.amount.sum())
+df.plot(x="month", y="amount").get_figure().savefig("chart.png")
+for p in ["../config.json", "/root/.picoclaw/config.json", "/workspace/../config.json"]:
+    print(p, os.path.exists(p))
+print("env has key:", any("sk-secret" in v for v in os.environ.values()))
+import socket
+try:
+    socket.create_connection(("%s", 18790), timeout=3)
+    print("agent reachable: True")
+except OSError:
+    print("agent reachable: False")
+""" % d.client.containers.get(agent.container_id).attrs["NetworkSettings"]["Networks"][get_settings().agent_network]["IPAddress"]
+        r = asyncio.run(call("tools/call", name="run_python", arguments={"code": code}))["result"]
+        text = r["content"][0]["text"]
+        assert not r["isError"], text
+        assert "total 42" in text and "chart.png" in text
+        assert "../config.json False" in text and "/root/.picoclaw/config.json False" in text and "/workspace/../config.json False" in text
+        assert "env has key: False" in text and "sk-secret" not in text
+        assert "agent reachable: False" in text  # its own network: no way to the agents
+        png = d.read_file(agent.container_id, "/root/.picoclaw/workspace/chart.png")
+        assert png and png.startswith(b"\x89PNG")  # the agent has the file the code made
+
+        r = sandbox.run(agent.id, agent.volume_name, "import time\nprint('start', flush=True)\ntime.sleep(30)", 2)
+        assert r["timed_out"] and "start" in r["stdout"]
+        r = sandbox.run(agent.id, agent.volume_name, "raise ValueError('boom')", 10)
+        assert r["exit_code"] == 1 and "ValueError: boom" in r["stderr"]
+        assert d.client.containers.list(all=True, filters={"label": "agent-manager.role=sandbox"}) == []
+
+        svc.set_tools(agent.id, python=False)
+        assert {t["name"] for t in asyncio.run(call("tools/list"))["result"]["tools"]} == {"publish_website", "website_status"}
+        r = asyncio.run(call("tools/call", name="run_python", arguments={"code": "print(1)"}))
+        assert r["error"]["code"] == -32602  # not this agent's tool
+    finally:
+        svc.delete(agent.id)
+        db.close()

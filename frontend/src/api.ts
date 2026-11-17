@@ -19,6 +19,7 @@ export type Agent = {
   telegram_enabled: boolean;
   chat_enabled: boolean;
   self_publish: boolean;
+  python: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -272,6 +273,8 @@ export const api = {
   site: (id: string) => request<SiteStatus>("GET", `/agents/${id}/site`),
   publishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/publish`),
   setSelfPublish: (id: string, enabled: boolean) => request<Agent>("POST", `/agents/${id}/site/self-publish`, { enabled }),
+  setPython: (id: string, enabled: boolean) => request<Agent>("POST", `/agents/${id}/tools/python`, { enabled }),
+  sandboxStatus: () => request<{ ready: boolean; building: boolean; error: string; image: string }>("GET", "/sandbox/status"),
   unpublishSite: (id: string) => request<SiteStatus>("POST", `/agents/${id}/site/unpublish`),
   netlify: () => request<NetlifySettings>("GET", "/settings/netlify"),
   saveNetlify: (body: { token?: string; prefix?: string }) => request<NetlifySettings>("PUT", "/settings/netlify", body),

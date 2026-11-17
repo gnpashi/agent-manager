@@ -16,6 +16,7 @@ const blank = {
   welcome: "",
   starters: "",
   self_publish: true,
+  python: false,
 };
 
 // Sign-up links that approve the user and give them their own agent at once.
@@ -67,6 +68,7 @@ export default function InvitesPage() {
           welcome: f.welcome,
           starters: f.starters.split("\n"),
           self_publish: f.self_publish,
+          python: f.python,
         },
       });
       setF(blank);
@@ -217,6 +219,10 @@ export default function InvitesPage() {
             <label className="check">
               <input type="checkbox" checked={f.self_publish} onChange={set("self_publish")} />
               <span>The agents can publish websites</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={f.python} onChange={set("python")} />
+              <span>The agents can run Python (in a sandbox, without access to their keys)</span>
             </label>
           </section>
           <div className="row end gap">

@@ -115,6 +115,12 @@ def _bring_agents_up_to_date() -> None:
         changed = AgentService(db, docker_service()).bring_up_to_date()
         if changed:
             log.info("brought up to date (config, time zone): %s", ", ".join(changed))
+        # Agents with Python need the sandbox image (built once, in the background).
+        from .services import sandbox
+        from .services.agent_service import has_tool
+
+        if any(has_tool(a, "python") for a in AgentService(db, docker_service()).all()):
+            sandbox.ensure_image_in_background()
     except Exception:  # noqa: BLE001
         log.exception("applying the agents' time zone failed")
     finally:

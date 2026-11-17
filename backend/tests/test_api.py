@@ -907,3 +907,20 @@ def test_publish_warns_when_netlify_project_is_private(authed, fake, netlify_fak
     assert r.status_code == 200
     w = r.json()["warning"]
     assert "private on Netlify" in w and "Project visibility > Public" in w
+
+
+def test_python_toggle_through_the_api(authed, fake, token, monkeypatch):
+    from app.services import sandbox
+
+    monkeypatch.setattr(sandbox, "ensure_image_in_background", lambda: None)
+    aid = _create(authed, token)
+    a = authed.get(f"/api/agents/{aid}").json()
+    assert a["python"] is False and a["self_publish"] is True
+    r = authed.post(f"/api/agents/{aid}/tools/python", json={"enabled": True}, headers=H)
+    assert r.status_code == 200 and r.json()["python"] is True and r.json()["self_publish"] is True
+    # Publishing off keeps Python (and the agent's connection to the manager's tools).
+    r = authed.post(f"/api/agents/{aid}/site/self-publish", json={"enabled": False}, headers=H)
+    assert r.json()["python"] is True and r.json()["self_publish"] is False
+    r = authed.post(f"/api/agents/{aid}/tools/python", json={"enabled": False}, headers=H)
+    assert r.json()["python"] is False and r.json()["self_publish"] is False
+    assert authed.get("/api/sandbox/status").status_code == 200

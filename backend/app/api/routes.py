@@ -524,6 +524,10 @@ def create_invite(body: InviteIn, db: Session = Depends(get_db)):
 
     inv = _invite_call(invites.create, db, label=body.label, max_agents=body.max_agents, expires_days=body.expires_days,
                        settings=body.settings, api_key=body.api_key, template_agent_id=body.template_agent_id)  # fmt: skip
+    if (inv.settings or {}).get("python"):
+        from ..services import sandbox
+
+        sandbox.ensure_image_in_background()
     db.add(Event(action="invite_created", details=f"{inv.label or inv.id}: up to {inv.max_agents} agents"))
     db.commit()
     return invites.out(db, inv)
@@ -682,6 +686,30 @@ class SelfPublishIn(BaseModel):
 @router.post("/agents/{agent_id}/site/self-publish", response_model=AgentOut, dependencies=[Depends(require_admin)])
 def self_publish(agent_id: str, body: SelfPublishIn, svc: AgentService = Depends(service)):
     return AgentOut.of(_call(svc.set_self_publish, agent_id, body.enabled))
+
+
+class EnabledIn(BaseModel):
+    enabled: bool
+
+
+@router.post("/agents/{agent_id}/tools/python", response_model=AgentOut, dependencies=[Depends(require_admin)])
+async def set_python(agent_id: str, body: EnabledIn, db: Session = Depends(get_db)):
+    """Python (run_python in a sandbox) for this agent. Restarts it."""
+    from ..services import sandbox
+
+    if body.enabled:
+        sandbox.ensure_image_in_background()  # ready for the first run
+    svc = AgentService(db, docker_service())
+    agent = await asyncio.to_thread(_call, svc.set_tools, agent_id, python=body.enabled)
+    await chat_hub().drop_agent(agent_id)
+    return AgentOut.of(agent)
+
+
+@router.get("/sandbox/status", dependencies=[Depends(require_admin)])
+def sandbox_status():
+    from ..services import sandbox
+
+    return sandbox.status()
 
 
 @router.post("/agents/{agent_id}/site/unpublish", dependencies=[Depends(require_admin)])

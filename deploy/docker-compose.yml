@@ -63,6 +63,7 @@ services:
       VOLUMES: 1
       NETWORKS: 1
       IMAGES: 1
+      BUILD: 1  # the Python sandbox image is built by the manager
       INFO: 1
       ALLOW_START: 1
       ALLOW_STOP: 1

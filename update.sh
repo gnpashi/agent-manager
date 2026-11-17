@@ -57,7 +57,7 @@ main() {
     echo "==> Mode: public (Caddy)"
   else
     compose=("${ts[@]}")
-    services=(app portal)
+    services=(docker-proxy app portal)  # docker-proxy too: its permissions change with updates
     # Caddy is not used in this mode; make sure it isn't holding ports.
     "${base[@]}" stop caddy >/dev/null 2>&1 || true
     echo "==> Mode: Tailscale"

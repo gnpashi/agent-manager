@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Agent, AgentEvent, BASE, Balance, Meta, Stats, Versions, api, fmtBytes, fmtTime } from "../api";
 import { ConfirmDelete, ErrorBox, Field, StatusBadge, SecretInput } from "../components";
-import WebsiteCard from "./Site";
+import WebsiteCard, { PythonCard } from "./Site";
 import { Errors, checkAllowFrom, checkName, checkToken, clean, focusFirstError, normalizeName, required } from "../validate";
 import { Icon } from "../icons";
 
@@ -667,6 +667,7 @@ function Settings({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => voi
     </form>
     <ChatIntroCard agentId={agent.id} />
     <WebsiteCard agent={agent} onAgent={onSaved} />
+    <PythonCard agent={agent} onAgent={onSaved} />
     </>
   );
 }

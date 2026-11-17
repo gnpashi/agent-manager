@@ -1,5 +1,6 @@
-"""MCP server for the agents: tools that need the manager (today: publishing
-the agent's own website).
+"""MCP server for the agents: tools that need the manager (publishing the
+agent's own website; running Python in a sandbox). Each agent sees only the
+tools turned on for it.
 
 PicoClaw connects with the official MCP Go SDK over Streamable HTTP in
 request/response mode ("type": "http"): every JSON-RPC message is a POST and we
@@ -49,7 +50,29 @@ TOOLS = [
         "description": "Tell whether your website is published, its public address, and when it was last published.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "run_python",
+        "description": (
+            "Run Python 3 code and get its output. The current directory is your workspace (the same files you see: "
+            "uploads/, site/, your notes...), so the code can read the user's files and write new ones (charts, "
+            "spreadsheets, documents, converted files). Installed: numpy, pandas, matplotlib, openpyxl, xlsxwriter, "
+            "pypdf, python-docx, python-pptx, pillow, requests, beautifulsoup4, reportlab, python-bidi (for Hebrew text "
+            "in images and PDFs: get_display). Print what you need to see. Each run starts fresh (no variables are kept "
+            "between runs; save to files instead). It runs in a separate sandbox: no access to your settings or keys, "
+            "and nothing can be installed. To give the user a file you made, send it with send_file."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "The Python code to run."},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Time limit (default 60)."},
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
 ]
+TOOL_FEATURE = {"publish_website": "publish", "website_status": "publish", "run_python": "python"}
 
 # Publish rate limit per agent: protects Netlify limits from a looping agent.
 _publishes: dict[str, deque] = defaultdict(deque)
@@ -100,10 +123,44 @@ def _text(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
-def _call_tool(agent_id: str, name: str) -> dict:
+def _tools_for(agent_id: str) -> list[dict]:
+    from ..services.agent_service import has_tool
+
+    db = session_factory()()
+    try:
+        agent = db.get(Agent, agent_id)
+        return [t for t in TOOLS if agent is not None and has_tool(agent, TOOL_FEATURE[t["name"]])]
+    finally:
+        db.close()
+
+
+def _run_python(agent_id: str, args: dict) -> dict:
+    from ..services import sandbox
+    from ..settings import get_settings
+
+    code = args.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return _text("Pass the Python code in `code`.", True)
+    timeout = args.get("timeout_seconds") or get_settings().sandbox_timeout
+    db = session_factory()()
+    try:
+        agent = db.get(Agent, agent_id)
+        volume = agent.volume_name if agent else ""
+    finally:
+        db.close()
+    try:
+        result = sandbox.run(agent_id, volume, code, timeout)
+    except sandbox.SandboxError as e:
+        return _text(str(e), True)
+    return _text(sandbox.describe(result, timeout), result["exit_code"] != 0)
+
+
+def _call_tool(agent_id: str, name: str, args: dict | None = None) -> dict:
     from ..services.agent_service import AgentError, AgentService
     from .routes import docker_service
 
+    if name == "run_python":
+        return _run_python(agent_id, args or {})
     db = session_factory()()
     try:
         svc = AgentService(db, docker_service())
@@ -162,18 +219,18 @@ async def _handle(agent_id: str, msg: dict) -> dict | None:
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "agent-manager", "version": "1.0.0"},
-                "instructions": "Tools from Agent Manager, the system that runs you. publish_website puts your site/ folder online.",
+                "instructions": "Tools from Agent Manager, the system that runs you: publish_website puts your site/ folder online; run_python runs Python code on your files.",
             }
         )
     if method == "ping":
         return ok({})
     if method == "tools/list":
-        return ok({"tools": TOOLS})
+        return ok({"tools": await asyncio.to_thread(_tools_for, agent_id)})
     if method == "tools/call":
         name = params.get("name", "")
-        if name not in {t["name"] for t in TOOLS}:
+        if name not in {t["name"] for t in await asyncio.to_thread(_tools_for, agent_id)}:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
-        return ok(await asyncio.to_thread(_call_tool, agent_id, name))
+        return ok(await asyncio.to_thread(_call_tool, agent_id, name, params.get("arguments") or {}))
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 

@@ -67,6 +67,17 @@ class Settings(BaseSettings):
     portal_base_path: str = ""
     portal_title: str = "Chat"
 
+    # Python for agents: each run in a throw-away container that sees only the
+    # agent's workspace (not its keys). The image is built on first use.
+    sandbox_image: str = ""  # a prebuilt image to use instead of building one
+    sandbox_base_image: str = "python:3.12-slim"
+    sandbox_ca_file: str = ""  # extra CA certificate for pip behind a TLS-inspecting proxy
+    sandbox_memory: str = "512m"
+    sandbox_cpus: float = 1.0
+    sandbox_timeout: int = 60
+    sandbox_max_timeout: int = 300
+    sandbox_network: bool = True  # internet for the code (downloads, APIs)
+
     # Voice messages in chat: transcribed with Groq's Whisper (key set in Settings).
     groq_api_base: str = "https://api.groq.com/openai/v1"
     transcribe_model: str = "whisper-large-v3"
