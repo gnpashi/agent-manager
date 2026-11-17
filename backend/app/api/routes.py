@@ -474,6 +474,103 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# ---------- invite links ----------
+class InviteIn(BaseModel):
+    label: str = ""
+    max_agents: int = 1
+    expires_days: float | None = None
+    template_agent_id: str | None = None
+    api_key: str = ""
+    settings: dict = {}
+
+
+class InvitePatch(BaseModel):
+    label: str | None = None
+    max_agents: int | None = None
+    expires_days: float | None = None  # from now; 0 = never
+    disabled: bool | None = None
+
+
+class PortalUrlIn(BaseModel):
+    url: str = ""
+
+
+def _invite_call(fn, *args, **kw):
+    from ..services import invites
+
+    try:
+        return fn(*args, **kw)
+    except invites.InviteError as e:
+        raise HTTPException(e.status_code, str(e)) from None
+    except AgentError as e:
+        raise HTTPException(e.status_code, str(e)) from None
+
+
+@router.get("/invites", dependencies=[Depends(require_admin)])
+def list_invites(db: Session = Depends(get_db)):
+    from sqlalchemy import select
+
+    from ..models import Invite
+    from ..services import invites
+
+    rows = db.scalars(select(Invite).order_by(Invite.created_at.desc())).all()
+    return {"portal_url": invites.portal_url(db), "invites": [invites.out(db, i) for i in rows]}
+
+
+@router.post("/invites", dependencies=[Depends(require_admin)])
+def create_invite(body: InviteIn, db: Session = Depends(get_db)):
+    from ..models import Event
+    from ..services import invites
+
+    inv = _invite_call(invites.create, db, label=body.label, max_agents=body.max_agents, expires_days=body.expires_days,
+                       settings=body.settings, api_key=body.api_key, template_agent_id=body.template_agent_id)  # fmt: skip
+    db.add(Event(action="invite_created", details=f"{inv.label or inv.id}: up to {inv.max_agents} agents"))
+    db.commit()
+    return invites.out(db, inv)
+
+
+@router.patch("/invites/{invite_id}", dependencies=[Depends(require_admin)])
+def update_invite(invite_id: str, body: InvitePatch, db: Session = Depends(get_db)):
+    from datetime import datetime, timedelta, timezone
+
+    from ..models import Invite
+    from ..services import invites
+
+    inv = db.get(Invite, invite_id)
+    if inv is None:
+        raise HTTPException(404, "Invite not found")
+    if body.label is not None:
+        inv.label = body.label.strip()[:100]
+    if body.max_agents is not None:
+        if not inv.used <= body.max_agents <= 1000:
+            raise HTTPException(400, f"Between {max(inv.used, 1)} (already used) and 1000")
+        inv.max_agents = body.max_agents
+    if body.expires_days is not None:
+        inv.expires_at = datetime.now(timezone.utc) + timedelta(days=body.expires_days) if body.expires_days else None
+    if body.disabled is not None:
+        inv.disabled = body.disabled
+    db.commit()
+    return invites.out(db, inv)
+
+
+@router.delete("/invites/{invite_id}", status_code=204, dependencies=[Depends(require_admin)])
+def delete_invite(invite_id: str, db: Session = Depends(get_db)):
+    from ..models import Invite
+
+    inv = db.get(Invite, invite_id)
+    if inv is not None:
+        db.delete(inv)
+        db.commit()
+    return Response(status_code=204)
+
+
+@router.put("/invites/portal-url", dependencies=[Depends(require_admin)])
+def put_portal_url(body: PortalUrlIn, db: Session = Depends(get_db)):
+    from ..services import invites
+
+    return {"portal_url": _invite_call(invites.set_portal_url, db, body.url)}
+
+
 # ---------- usage ----------
 class LimitsIn(BaseModel):
     default_limit: int = 0

@@ -1764,3 +1764,41 @@ input.secret {
   color: var(--danger);
   font-weight: 600;
 }
+
+/* ---------- invites ---------- */
+.invite-list {
+  display: grid;
+  gap: 12px;
+}
+.card.invite {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+.card.invite.inactive {
+  opacity: 0.7;
+}
+.invite-link {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.invite-link code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.badge.invite-active {
+  color: var(--ok);
+}
+.badge.invite-used-up,
+.badge.invite-expired,
+.badge.invite-disabled {
+  color: var(--muted);
+}

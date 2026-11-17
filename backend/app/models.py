@@ -203,3 +203,24 @@ class AgentOwner(Base):
 
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+
+
+class Invite(Base):
+    """A sign-up link that approves the new user and creates their agent with
+    settings chosen in advance. Usable for `max_agents` sign-ups, until
+    `expires_at`; after that the portal falls back to a normal sign-up."""
+
+    __tablename__ = "invites"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    label: Mapped[str] = mapped_column(String(100), default="")
+    max_agents: Mapped[int] = mapped_column(Integer, default=1)
+    used: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # provider, model, api_base, mem_limit, cpus, exec_enabled, self_publish,
+    # name_prefix, welcome, starters
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    api_key_encrypted: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)

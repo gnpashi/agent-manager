@@ -754,7 +754,13 @@ export default function Chat({
   if (!running) {
     return (
       <div className="card empty">
-        <p className="muted">{onEnable ? `The agent is ${agent.status}. Start it to chat.` : t("The assistant isn't running right now. Try again later.")}</p>
+        <p className="muted">
+          {onEnable
+            ? `The agent is ${agent.status}. Start it to chat.`
+            : ["creating", "starting"].includes(agent.status)
+              ? t("Your assistant is being set up. This page will update by itself when it's ready.")
+              : t("The assistant isn't running right now. Try again later.")}
+        </p>
       </div>
     );
   }

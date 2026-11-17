@@ -149,6 +149,9 @@ const HE: Record<string, string> = {
   Assistant: "עוזר",
   "You've reached today's message limit ({limit}). It resets at midnight.": "הגעת למכסת ההודעות היומית ({limit}). היא מתחדשת בחצות.",
   "You've reached today's message limit.": "הגעת למכסת ההודעות היומית.",
+  "You've been invited: your assistant is ready right after you create your account.": "הוזמנת: העוזר שלך יהיה מוכן מיד אחרי יצירת החשבון.",
+  "This invitation link has expired or is used up. You can still sign up; your account will be approved by the administrator.":
+    "קישור ההזמנה פג תוקף או שנוצלו כל המקומות בו. עדיין אפשר להירשם, והחשבון יאושר על ידי המנהל.",
   // my space
   "My space": "המרחב שלי",
   "Files, website and memory": "קבצים, אתר וזיכרון",

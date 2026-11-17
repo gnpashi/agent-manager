@@ -8,6 +8,7 @@ transcript work in both; here they require a logged-in, approved user who owns
 the agent, and conversations are limited to the user's own sessions.
 """
 
+import logging
 import re
 import time
 from collections import defaultdict, deque
@@ -15,7 +16,7 @@ from datetime import datetime, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -39,6 +40,7 @@ from .routes import (
 )
 
 router = APIRouter(prefix="/api")
+log = logging.getLogger(__name__)
 _ph = PasswordHasher()
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 MIN_PASSWORD = 8
@@ -131,6 +133,7 @@ class RegisterIn(BaseModel):
     email: str = Field(max_length=254)
     name: str = Field(default="", max_length=100)
     password: str = Field(max_length=200)
+    invite: str = Field(default="", max_length=64)
 
 
 class LoginIn(BaseModel):
@@ -138,8 +141,25 @@ class LoginIn(BaseModel):
     password: str = Field(max_length=200)
 
 
+@router.get("/portal/invite/{token}")
+def invite_info(token: str, db: Session = Depends(get_db)):
+    """Whether an invite link still works (nothing about its settings)."""
+    from ..services import invites
+
+    inv = invites.by_token(db, token)
+    return {"valid": bool(inv and invites.is_open(inv))}
+
+
+def _provision_bg(agent_id: str) -> None:
+    db = session_factory()()
+    try:
+        _svc(db).provision(agent_id)
+    finally:
+        db.close()
+
+
 @router.post("/portal/register")
-def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
+def register(body: RegisterIn, request: Request, bg: BackgroundTasks, db: Session = Depends(get_db)):
     _check_csrf(request)
     if _limited(f"reg:{client_ip(request)}", 5, 3600):
         raise HTTPException(429, "Too many sign-ups from your network. Try again later.")
@@ -154,6 +174,33 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     user = User(email=email, name=body.name.strip(), password_hash=_ph.hash(body.password))
     db.add(user)
     db.commit()
+
+    if body.invite:
+        # An invite link: approved at once, with a new agent of their own. If the
+        # link has expired or is used up, it's an ordinary sign-up.
+        from ..models import Event
+        from ..services import invites
+        from ..services.agent_service import AgentError
+
+        inv = invites.by_token(db, body.invite)
+        if inv is not None:
+            try:
+                agent = invites.redeem(db, _svc(db), inv, user)
+            except (invites.InviteError, AgentError) as e:
+                log.warning("invite sign-up for %s fell back to approval: %s", email, e)
+                db.rollback()
+            else:
+                user.status = UserStatus.APPROVED
+                user.approved_at = datetime.now(timezone.utc)
+                db.add(Event(agent_id=agent.id, agent_name=agent.name, action="invite_used",
+                             details=f"{email} via {inv.label or 'invite'} ({inv.used}/{inv.max_agents})"))  # fmt: skip
+                db.commit()
+                bg.add_task(_provision_bg, agent.id)
+                notify(db, f"👤 {email} signed up with the invite {inv.label or ''}: agent {agent.name} is being created.")
+                return {"status": UserStatus.APPROVED, "invite": "used"}
+        notify(db, f"👤 New sign-up waiting for approval: {email} (the invite link was not valid)")
+        return {"status": UserStatus.PENDING, "invite": "invalid"}
+
     notify(db, f"👤 New sign-up waiting for approval: {email}" + (f" ({user.name})" if user.name else ""))
     return {"status": UserStatus.PENDING}
 

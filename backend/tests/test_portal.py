@@ -380,3 +380,66 @@ def test_usage_report_and_daily_limit(env, token):
 
     admin.put("/api/usage/limits", json={"default_limit": 0, "users": {uid: None}}, headers=H)
     assert usage.quota_left(aid, f"{prefix}main") == (True, 0)
+
+
+def test_invite_links(env, token, monkeypatch):
+    """An invite link approves the user and creates their own agent with the
+    chosen settings; when expired or used up it's an ordinary sign-up."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.db import session_factory
+    from app.models import Invite
+
+    admin, user, fake = env
+    tpl = admin.post("/api/agents", json=_body(token, name="template-bot"), headers=H).json()["id"]
+    assert admin.post("/api/invites", json={"max_agents": 2}, headers=H).status_code == 400  # no model or key
+    r = admin.post("/api/invites", headers=H, json={
+        "label": "Course", "max_agents": 2, "expires_days": 7, "template_agent_id": tpl,
+        "settings": {"name_prefix": "course", "welcome": "Welcome to the course!", "starters": ["What's on today?"], "self_publish": False},
+    })  # fmt: skip
+    assert r.status_code == 200, r.text
+    inv = r.json()
+    assert inv["state"] == "active" and inv["used"] == 0 and inv["api_key_masked"].startswith("••••")
+    tok = inv["link"].split("invite=")[1]
+    assert admin.put("/api/invites/portal-url", json={"url": "https://chat.example.com/"}, headers=H).json() == {"portal_url": "https://chat.example.com"}
+    assert admin.get("/api/invites").json()["invites"][0]["link"] == f"https://chat.example.com/?invite={tok}"
+
+    assert user.get(f"/api/portal/invite/{tok}").json() == {"valid": True}
+    assert user.get("/api/portal/invite/nope").json() == {"valid": False}
+
+    def signup(email):
+        return user.post("/api/portal/register", headers=H, json={"email": email, "password": "s3cret-pass", "invite": tok}).json()
+
+    assert signup("dana@example.com") == {"status": "approved", "invite": "used"}
+    _login(user, "dana@example.com")
+    me = user.get("/api/portal/me").json()
+    assert me["status"] == "approved" and len(me["agents"]) == 1
+    agent = me["agents"][0]
+    assert agent["name"].startswith("course-dana-") and agent["status"] == "running"  # provisioned in the background
+    full = admin.get(f"/api/agents/{agent['id']}").json()
+    assert full["model"] == "deepseek-chat" and full["api_key_masked"] == "••••cdef" and not full["self_publish"]
+    assert user.get(f"/api/agents/{agent['id']}/chat/intro").json() == {"welcome": "Welcome to the course!", "starters": ["What's on today?"]}
+
+    assert signup("eve@example.com")["status"] == "approved"
+    # Used up: a third person signs up normally and waits for approval.
+    assert user.get(f"/api/portal/invite/{tok}").json() == {"valid": False}
+    assert signup("finn@example.com") == {"status": "pending", "invite": "invalid"}
+    rows = {u["email"]: u for u in admin.get("/api/users").json()}
+    assert rows["finn@example.com"]["status"] == "pending" and rows["finn@example.com"]["agents"] == []
+    assert admin.get("/api/invites").json()["invites"][0]["state"] == "used up"
+
+    # More places, then expiry and disabling also close it.
+    assert admin.patch(f"/api/invites/{inv['id']}", json={"max_agents": 1}, headers=H).status_code == 400  # 2 already used
+    admin.patch(f"/api/invites/{inv['id']}", json={"max_agents": 5}, headers=H)
+    assert user.get(f"/api/portal/invite/{tok}").json() == {"valid": True}
+    db = session_factory()()
+    db.get(Invite, inv["id"]).expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    db.close()
+    assert signup("gil@example.com") == {"status": "pending", "invite": "invalid"}
+    assert admin.get("/api/invites").json()["invites"][0]["state"] == "expired"
+    admin.patch(f"/api/invites/{inv['id']}", json={"expires_days": 0, "disabled": True}, headers=H)
+    assert admin.get("/api/invites").json()["invites"][0]["state"] == "disabled"
+    assert admin.delete(f"/api/invites/{inv['id']}", headers=H).status_code == 204
+    assert admin.get("/api/invites").json()["invites"] == []
+    assert user.get("/api/invites").status_code == 404  # admin only

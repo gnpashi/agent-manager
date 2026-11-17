@@ -84,10 +84,13 @@ export default function PortalApp() {
     return () => window.removeEventListener("am:unauthorized", onUnauth);
   }, [refresh]);
 
-  // While waiting for approval or an agent, check every 30s so the page updates by itself.
+  // While waiting for approval or an agent, check every 30s so the page updates
+  // by itself; every few seconds while a new agent is being set up.
   useEffect(() => {
-    if (!me || (me.status === "approved" && me.agents.length)) return;
-    const t = setInterval(refresh, 30_000);
+    if (!me) return;
+    const settingUp = me.agents.some((a) => ["creating", "starting"].includes(a.status));
+    if (me.status === "approved" && me.agents.length && !settingUp) return;
+    const t = setInterval(refresh, settingUp ? 4_000 : 30_000);
     return () => clearInterval(t);
   }, [me, refresh]);
 
@@ -172,8 +175,18 @@ function Notice({ title, children, refresh }: { title: string; children: React.R
   );
 }
 
+// An invite link (?invite=...): sign up and get your own assistant at once.
+const inviteToken = new URLSearchParams(location.search).get("invite") ?? "";
+
 function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<"login" | "signup">(inviteToken ? "signup" : "login");
+  const [invite, setInvite] = useState<"checking" | "valid" | "invalid" | null>(inviteToken ? "checking" : null);
+  useEffect(() => {
+    if (!inviteToken) return;
+    call<{ valid: boolean }>("GET", `/invite/${encodeURIComponent(inviteToken)}`)
+      .then((r) => setInvite(r.valid ? "valid" : "invalid"))
+      .catch(() => setInvite("invalid"));
+  }, []);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -194,9 +207,11 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
     setBusy(true);
     try {
       if (mode === "signup") {
-        await call("POST", "/register", { email: email.trim(), name: name.trim(), password });
+        await call("POST", "/register", { email: email.trim(), name: name.trim(), password, invite: invite === "valid" ? inviteToken : "" });
       }
-      onLoggedIn(await call<Me>("POST", "/login", { email: email.trim(), password }));
+      const me = await call<Me>("POST", "/login", { email: email.trim(), password });
+      if (inviteToken) history.replaceState(history.state, "", location.pathname); // the link is used
+      onLoggedIn(me);
     } catch (err) {
       // Messages from the server, in the user's language when we know them.
       const msg = (err as Error).message;
@@ -220,6 +235,12 @@ function Auth({ onLoggedIn }: { onLoggedIn: (m: Me) => void }) {
             {t("Create account")}
           </button>
         </div>
+        {invite === "valid" && mode === "signup" && (
+          <div className="info">{t("You've been invited: your assistant is ready right after you create your account.")}</div>
+        )}
+        {invite === "invalid" && (
+          <div className="info">{t("This invitation link has expired or is used up. You can still sign up; your account will be approved by the administrator.")}</div>
+        )}
         {mode === "signup" && (
           <Field label={t("Your name (optional)")}>
             <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />

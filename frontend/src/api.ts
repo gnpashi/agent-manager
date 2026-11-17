@@ -94,7 +94,19 @@ export type ChatAttachment = {
   path?: string;
   error?: string;
 };
-export type Counts = { today: number; week: number; month: number };
+export type Invite = {
+  id: string;
+  label: string;
+  link: string;
+  max_agents: number;
+  used: number;
+  expires_at: string | null;
+  state: "active" | "used up" | "expired" | "disabled";
+  settings: Record<string, unknown>;
+  api_key_masked: string;
+  created_at: string | null;
+};
+export type Counts ={ today: number; week: number; month: number };
 export type UsageReport = {
   default_limit: number;
   timezone: string;
@@ -212,6 +224,11 @@ export const api = {
   saveChatIntro: (id: string, body: ChatIntro) => request<ChatIntro>("PUT", `/agents/${id}/chat/intro`, body),
   reminders: (id: string) => request<Reminder[]>("GET", `/agents/${id}/reminders`),
   cancelReminder: (id: string, jobId: string) => request<void>("DELETE", `/agents/${id}/reminders/${encodeURIComponent(jobId)}`),
+  invites: () => request<{ portal_url: string; invites: Invite[] }>("GET", "/invites"),
+  createInvite: (body: Record<string, unknown>) => request<Invite>("POST", "/invites", body),
+  updateInvite: (id: string, body: Record<string, unknown>) => request<Invite>("PATCH", `/invites/${id}`, body),
+  deleteInvite: (id: string) => request<void>("DELETE", `/invites/${id}`),
+  setPortalUrl: (url: string) => request<{ portal_url: string }>("PUT", "/invites/portal-url", { url }),
   usage: () => request<UsageReport>("GET", "/usage"),
   saveLimits: (default_limit: number, users: Record<string, number | null>) =>
     request<UsageReport>("PUT", "/usage/limits", { default_limit, users }),
