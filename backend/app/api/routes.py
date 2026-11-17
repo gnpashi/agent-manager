@@ -1,5 +1,6 @@
 import asyncio
 import re
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
@@ -482,7 +483,7 @@ class EmailSettingsIn(BaseModel):
     password: str | None = None  # None = keep, "" = remove
     from_addr: str = ""
     from_name: str = ""
-    security: str = "starttls"
+    security: Literal["ssl", "starttls", "none", "http"] = "starttls"
 
 
 class EmailTestIn(BaseModel):

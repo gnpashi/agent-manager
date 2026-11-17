@@ -1,10 +1,13 @@
 """Sending email (password reset links) through an SMTP account the admin sets
-up in Settings, e.g. Gmail with an app password."""
+up in Settings, e.g. Gmail with an app password, or through an HTTP email API
+(Resend-compatible) for hosts that block outbound SMTP ports."""
 
 import json
 import logging
 import smtplib
 import ssl
+import urllib.error
+import urllib.request
 from email.message import EmailMessage
 from email.utils import formataddr
 
@@ -52,7 +55,7 @@ def save_config(db: Session, data: dict) -> dict:
         "username": str(data.get("username", current["username"])).strip(),
         "from_addr": str(data.get("from_addr", current["from_addr"])).strip(),
         "from_name": str(data.get("from_name", current["from_name"])).strip()[:80],
-        "security": data.get("security") if data.get("security") in ("ssl", "starttls", "none") else current["security"],
+        "security": data.get("security") if data.get("security") in ("ssl", "starttls", "none", "http") else current["security"],
     }
     pw = data.get("password")
     pw = current["password"] if pw is None else str(pw)  # None = keep, "" = remove
@@ -66,10 +69,55 @@ def save_config(db: Session, data: dict) -> dict:
     return public_config(db)
 
 
+# Resend sits behind Cloudflare, which refuses Python's default "Python-urllib/x.y"
+# User-Agent with "HTTP 403 error code: 1010"; any honest client name works.
+USER_AGENT = "agent-manager/1.0 (+https://guypashi.com)"
+
+
+def _send_http(cfg: dict, to: str, subject: str, text: str, html: str | None) -> None:
+    """POST {base}/emails with an API key (Resend's API, on port 443)."""
+    base = (cfg["host"] or "").strip() or "https://api.resend.com"
+    if not base.startswith("http"):
+        base = "https://" + base
+    base = base.rstrip("/")
+    sender = formataddr((cfg["from_name"], cfg["from_addr"])) if cfg["from_name"] else cfg["from_addr"]
+    body: dict = {"from": sender, "to": [to], "subject": subject, "text": text}
+    if html is not None:
+        body["html"] = html
+    req = urllib.request.Request(
+        f"{base}/emails",
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {cfg['password']}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        },
+    )
+    domain = to.split("@")[-1]
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode(errors="replace")[:200]
+        except Exception:  # noqa: BLE001 - the status code alone is enough
+            detail = ""
+        log.warning("email to %s failed: HTTP %s", domain, e.code)
+        raise MailError(f"Couldn't send the email: HTTP {e.code}: {detail}") from None
+    except (urllib.error.URLError, OSError) as e:
+        log.warning("email to %s failed: %s", domain, e.__class__.__name__)
+        raise MailError(f"Couldn't send the email: {e.__class__.__name__}: {e}"[:300]) from None
+
+
 def send(db: Session, to: str, subject: str, text: str, html: str | None = None) -> None:
     cfg = get_config(db)
     if not (cfg["host"] and cfg["from_addr"]):
         raise MailError("Email isn't set up (admin: Settings → Email)")
+    if cfg["security"] == "http":
+        _send_http(cfg, to, subject, text, html)
+        return
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = formataddr((cfg["from_name"], cfg["from_addr"])) if cfg["from_name"] else cfg["from_addr"]

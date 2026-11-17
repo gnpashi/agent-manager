@@ -286,6 +286,16 @@ function EmailSettingsCard() {
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [k]: k === "port" ? Number(e.target.value) || 0 : e.target.value }));
 
+  // HTTP API (Resend) for servers whose host blocks the SMTP ports: HTTPS on 443,
+  // the API key in the password field, no username.
+  const http = form.security === "http";
+  function setSecurity(e: React.ChangeEvent<HTMLSelectElement>) {
+    const security = e.target.value as EmailSettings["security"];
+    if (security === "http")
+      setForm((f) => ({ ...f, security, port: 443, username: "", host: !f.host || f.host.startsWith("smtp.") ? "api.resend.com" : f.host }));
+    else setForm((f) => ({ ...f, security, port: f.port === 443 ? (security === "ssl" ? 465 : 587) : f.port }));
+  }
+
   function gmail() {
     setForm((f) => ({ ...f, host: "smtp.gmail.com", port: 587, security: "starttls", from_addr: f.from_addr || f.username, username: f.username || f.from_addr }));
   }
@@ -341,17 +351,23 @@ function EmailSettingsCard() {
           <li>Enter your address and the 16-letter app password (not your Gmail password) and press Save.</li>
           <li>Send a test email.</li>
         </ol>
+        <p className="muted small" style={{ margin: 0 }}>
+          If your server's host blocks the SMTP ports (25/465/587), choose Security "HTTP API" and use a Resend API key; the
+          from address must be on a domain verified in Resend.
+        </p>
         <div className="grid-2">
-          <Field label="SMTP server">
-            <input value={form.host} onChange={set("host")} placeholder="smtp.gmail.com" autoCapitalize="none" />
+          <Field label={http ? "API server" : "SMTP server"}>
+            <input value={form.host} onChange={set("host")} placeholder={http ? "api.resend.com" : "smtp.gmail.com"} autoCapitalize="none" />
           </Field>
           <Field label="Port">
             <input type="number" value={form.port} onChange={set("port")} />
           </Field>
-          <Field label="Username">
-            <input value={form.username} onChange={set("username")} placeholder="you@gmail.com" autoCapitalize="none" autoComplete="off" />
-          </Field>
-          <Field label="Password / app password" hint={cfg?.password_masked ? `Current: ${cfg.password_masked}. Leave empty to keep it.` : undefined}>
+          {!http && (
+            <Field label="Username">
+              <input value={form.username} onChange={set("username")} placeholder="you@gmail.com" autoCapitalize="none" autoComplete="off" />
+            </Field>
+          )}
+          <Field label={http ? "API key" : "Password / app password"} hint={cfg?.password_masked ? `Current: ${cfg.password_masked}. Leave empty to keep it.` : undefined}>
             <SecretInput value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
           <Field label="From address">
@@ -361,10 +377,11 @@ function EmailSettingsCard() {
             <input value={form.from_name} onChange={set("from_name")} placeholder="My assistants" />
           </Field>
           <Field label="Security">
-            <select value={form.security} onChange={set("security")}>
+            <select value={form.security} onChange={setSecurity}>
               <option value="starttls">STARTTLS (port 587)</option>
               <option value="ssl">SSL/TLS (port 465)</option>
               <option value="none">None</option>
+              <option value="http">HTTP API (Resend, port 443)</option>
             </select>
           </Field>
         </div>

@@ -188,7 +188,7 @@ export type EmailSettings = {
   password_masked: string;
   from_addr: string;
   from_name: string;
-  security: "starttls" | "ssl" | "none";
+  security: "starttls" | "ssl" | "none" | "http";
   configured: boolean;
 };
 export type GoogleSettings = { client_id: string; secret_masked: string; redirect_uri: string; portal_url: string };
