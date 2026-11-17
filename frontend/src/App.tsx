@@ -18,6 +18,8 @@ export default function App() {
   const [user, setUser] = useState<string | null | undefined>(undefined);
   const [pendingUsers, setPendingUsers] = useState(0);
   const loc = useLocation();
+  const [menu, setMenu] = useState(false);
+  useEffect(() => setMenu(false), [loc.pathname]);
   // Badge with sign-ups waiting for approval (refreshes on navigation and every minute).
   useEffect(() => {
     if (!user) return;
@@ -54,25 +56,37 @@ export default function App() {
         <div className="topbar-right">
           <InstallButton />
           <DisplayButton />
-          <Link to="/users" className="muted">
-            Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
-          </Link>
-          <Link to="/invites" className="muted">
-            Invites
-          </Link>
-          <Link to="/usage" className="muted">
-            Usage
-          </Link>
-          <Link to="/backups" className="muted">
-            Backups
-          </Link>
-          <Link to="/settings" className="muted">
-            Settings
-          </Link>
-          <span className="muted hide-phone">{user}</span>
-          <button className="btn ghost sm" onClick={() => api.logout().finally(() => setUser(null))}>
-            Log out
+          {/* On a phone the links fold into a menu behind the ☰ button. */}
+          <button
+            className="btn ghost sm nav-toggle"
+            onClick={() => setMenu((m) => !m)}
+            aria-expanded={menu}
+            aria-label="Menu"
+          >
+            <Icon name={menu ? "close" : "menu"} />
+            {!menu && pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
           </button>
+          <nav className={`admin-nav ${menu ? "open" : ""}`} onClick={() => setMenu(false)}>
+            <Link to="/users" className="muted">
+              Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
+            </Link>
+            <Link to="/invites" className="muted">
+              Invites
+            </Link>
+            <Link to="/usage" className="muted">
+              Usage
+            </Link>
+            <Link to="/backups" className="muted">
+              Backups
+            </Link>
+            <Link to="/settings" className="muted">
+              Settings
+            </Link>
+            <span className="muted nav-user">{user}</span>
+            <button className="btn ghost sm" onClick={() => api.logout().finally(() => setUser(null))}>
+              Log out
+            </button>
+          </nav>
         </div>
       </header>
       <main className="container">

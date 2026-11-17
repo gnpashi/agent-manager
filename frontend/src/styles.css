@@ -1820,3 +1820,60 @@ input.secret {
   width: 7px;
   height: 7px;
 }
+
+/* ---------- admin navigation: links in the top bar, a ☰ menu on phones ---------- */
+.admin-nav {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.nav-toggle {
+  display: none;
+  position: relative;
+}
+.nav-toggle .count {
+  position: absolute;
+  top: -4px;
+  inset-inline-end: -4px;
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .topbar {
+    position: relative;
+    flex-wrap: nowrap;
+  }
+  .nav-toggle {
+    display: inline-flex;
+  }
+  .admin-nav {
+    display: none;
+  }
+  .admin-nav.open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    position: absolute;
+    top: 100%;
+    inset-inline: 0;
+    z-index: 30;
+    padding: 6px 12px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+  }
+  .admin-nav.open > a,
+  .admin-nav.open > .nav-user {
+    padding: 12px 4px;
+    border-bottom: 1px solid var(--border);
+    font-size: 16px;
+  }
+  .admin-nav.open > .btn {
+    margin-top: 10px;
+    justify-content: center;
+    padding: 10px;
+  }
+  .admin-nav.open .count {
+    margin-inline-start: 8px;
+  }
+}

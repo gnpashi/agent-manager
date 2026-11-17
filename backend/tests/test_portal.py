@@ -443,3 +443,27 @@ def test_invite_links(env, token, monkeypatch):
     assert admin.delete(f"/api/invites/{inv['id']}", headers=H).status_code == 204
     assert admin.get("/api/invites").json()["invites"] == []
     assert user.get("/api/invites").status_code == 404  # admin only
+
+
+def test_invite_tools(env, token, monkeypatch):
+    from app.services import sandbox
+
+    monkeypatch.setattr(sandbox, "ensure_image_in_background", lambda: None)
+    admin, user, fake = env
+    tpl = admin.post("/api/agents", json=_body(token, name="template-bot"), headers=H).json()["id"]
+    inv = admin.post("/api/invites", headers=H, json={
+        "max_agents": 2, "template_agent_id": tpl,
+        "settings": {"exec_enabled": True, "python": True, "self_publish": False},
+    }).json()  # fmt: skip
+    assert inv["settings"]["exec_enabled"] is True and inv["settings"]["python"] is True
+    tok = inv["link"].split("invite=")[1]
+    user.post("/api/portal/register", headers=H, json={"email": "dana@example.com", "password": "s3cret-pass", "invite": tok})
+    _login(user, "dana@example.com")
+    aid = user.get("/api/portal/me").json()["agents"][0]["id"]
+    a = admin.get(f"/api/agents/{aid}").json()
+    assert a["exec_enabled"] is True and a["python"] is True and a["self_publish"] is False
+
+    # Unchecked boxes win over the template agent's settings.
+    inv2 = admin.post("/api/invites", headers=H, json={"max_agents": 1, "template_agent_id": tpl,
+                                                       "settings": {"exec_enabled": False, "python": False}}).json()  # fmt: skip
+    assert inv2["settings"]["exec_enabled"] is False and inv2["settings"]["python"] is False

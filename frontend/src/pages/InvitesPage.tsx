@@ -17,6 +17,7 @@ const blank = {
   starters: "",
   self_publish: true,
   python: false,
+  exec_enabled: false,
 };
 
 // Sign-up links that approve the user and give them their own agent at once.
@@ -69,6 +70,7 @@ export default function InvitesPage() {
           starters: f.starters.split("\n"),
           self_publish: f.self_publish,
           python: f.python,
+          exec_enabled: f.exec_enabled,
         },
       });
       setF(blank);
@@ -216,13 +218,28 @@ export default function InvitesPage() {
             <Field label="Suggested first messages (optional)" hint='One per line. A line ending with "…" is put in the text box to finish.'>
               <textarea rows={3} value={f.starters} onChange={set("starters")} dir="auto" />
             </Field>
+          </section>
+          <section>
+            <h3>Tools</h3>
             <label className="check">
               <input type="checkbox" checked={f.self_publish} onChange={set("self_publish")} />
-              <span>The agents can publish websites</span>
+              <span>Publish websites</span>
             </label>
             <label className="check">
               <input type="checkbox" checked={f.python} onChange={set("python")} />
-              <span>The agents can run Python (in a sandbox, without access to their keys)</span>
+              <span>
+                Run Python <span className="muted small">(in a separate sandbox: sees the agent's files, not its keys)</span>
+              </span>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={f.exec_enabled} onChange={set("exec_enabled")} />
+              <span>
+                Shell commands (exec){" "}
+                <span className="muted small">
+                  (inside the agent's own container: a user could get it to show the agent's API key. Only for people
+                  you trust.)
+                </span>
+              </span>
             </label>
           </section>
           <div className="row end gap">
@@ -253,6 +270,14 @@ export default function InvitesPage() {
                     {inv.used} of {inv.max_agents} agents created
                     {inv.expires_at ? ` · ${inv.state === "expired" ? "expired" : "expires"} ${fmtTime(inv.expires_at)}` : " · no expiry"}
                     {inv.settings.model ? ` · ${inv.settings.provider}/${inv.settings.model}` : ""}
+                    {(() => {
+                      const tools = [
+                        inv.settings.self_publish !== false && "websites",
+                        inv.settings.python && "Python",
+                        inv.settings.exec_enabled && "shell",
+                      ].filter(Boolean);
+                      return tools.length ? ` · tools: ${tools.join(", ")}` : " · no tools";
+                    })()}
                   </div>
                 </div>
                 <div className="row gap-sm actions">
