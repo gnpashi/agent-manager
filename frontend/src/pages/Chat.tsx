@@ -866,8 +866,8 @@ export default function Chat({
           ),
         )}
         {(typing || awaiting) && (
-          <div className="msg agent">
-            <div className="bubble typing-dots">
+          <div className="msg agent working">
+            <div className="typing-dots">
               <span />
               <span />
               <span />

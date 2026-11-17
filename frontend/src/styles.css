@@ -1810,3 +1810,13 @@ input.secret {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* The "working" indicator: just the dots and the timer, no bubble. */
+.msg.working {
+  align-items: center;
+  padding: 4px 6px;
+}
+.msg.working .typing-dots span {
+  width: 7px;
+  height: 7px;
+}
