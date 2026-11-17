@@ -12,6 +12,7 @@ import BatchPage from "./pages/BatchPage";
 import UsersPage from "./pages/UsersPage";
 import UsagePage from "./pages/UsagePage";
 import InvitesPage from "./pages/InvitesPage";
+import AssistantPage from "./pages/AssistantPage";
 import { Icon } from "./icons";
 
 export default function App() {
@@ -67,6 +68,9 @@ export default function App() {
             {!menu && pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
           </button>
           <nav className={`admin-nav ${menu ? "open" : ""}`} onClick={() => setMenu(false)}>
+            <Link to="/assistant" className="muted">
+              Assistant
+            </Link>
             <Link to="/users" className="muted">
               Users{pendingUsers > 0 && <span className="count">{pendingUsers}</span>}
             </Link>
@@ -100,6 +104,7 @@ export default function App() {
           <Route path="/users" element={<UsersPage />} />
           <Route path="/usage" element={<UsagePage />} />
           <Route path="/invites" element={<InvitesPage />} />
+          <Route path="/assistant" element={<AssistantPage />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
       </main>

@@ -474,6 +474,65 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# ---------- manager assistant ----------
+class AssistantConfigIn(BaseModel):
+    agent_id: str
+    model: str = ""
+
+
+class AssistantMessageIn(BaseModel):
+    text: str
+
+
+class ConfirmIn(BaseModel):
+    approve: bool
+
+
+def _assistant_call(fn, *args):
+    from ..services import assistant
+
+    try:
+        return fn(*args)
+    except assistant.AssistantError as e:
+        raise HTTPException(e.status_code, str(e)) from None
+
+
+@router.get("/assistant", dependencies=[Depends(require_admin)])
+def assistant_view(db: Session = Depends(get_db)):
+    from ..services import assistant
+
+    return assistant.view(db)
+
+
+@router.put("/assistant/config", dependencies=[Depends(require_admin)])
+def assistant_config(body: AssistantConfigIn, db: Session = Depends(get_db)):
+    from ..services import assistant
+
+    return _assistant_call(assistant.save_config, db, body.agent_id, body.model)
+
+
+@router.post("/assistant/message", dependencies=[Depends(require_admin)])
+async def assistant_message(body: AssistantMessageIn, db: Session = Depends(get_db)):
+    from ..services import assistant
+
+    return await asyncio.to_thread(_assistant_call, assistant.send, db, AgentService(db, docker_service()), body.text)
+
+
+@router.post("/assistant/actions/{action_id}", dependencies=[Depends(require_admin)])
+async def assistant_confirm(action_id: str, body: ConfirmIn, db: Session = Depends(get_db)):
+    from ..services import assistant
+
+    return await asyncio.to_thread(_assistant_call, assistant.confirm, db, AgentService(db, docker_service()), action_id, body.approve)
+
+
+@router.post("/assistant/reset", dependencies=[Depends(require_admin)])
+def assistant_reset(db: Session = Depends(get_db)):
+    from ..services import assistant
+
+    assistant.reset(db)
+    return assistant.view(db)
+
+
 # ---------- invite links ----------
 class InviteIn(BaseModel):
     label: str = ""

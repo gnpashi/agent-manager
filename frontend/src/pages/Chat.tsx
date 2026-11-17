@@ -14,7 +14,7 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 marked.setOptions({ gfm: true, breaks: true });
 
 // Agent output is untrusted: render markdown, then sanitize. Links open in a new tab.
-function renderMarkdown(text: string): string {
+export function renderMarkdown(text: string): string {
   const html = marked.parse(text, { async: false }) as string;
   const clean = DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input", "button"], FORBID_ATTR: ["style"] });
   return clean.replace(/<a /g, '<a target="_blank" rel="noopener noreferrer" ');

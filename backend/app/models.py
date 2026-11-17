@@ -224,3 +224,19 @@ class Invite(Base):
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     api_key_encrypted: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class AssistantMessage(Base):
+    """The admin's conversation with the manager assistant (in the admin app).
+    `action` holds a change the assistant asked to make, waiting for the
+    admin's confirmation: {id, tool, args, summary, status, result}."""
+
+    __tablename__ = "assistant_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    role: Mapped[str] = mapped_column(String(16))  # user | assistant | tool
+    content: Mapped[str] = mapped_column(Text, default="")
+    tool_calls: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    tool_call_id: Mapped[str] = mapped_column(String(80), default="")
+    action: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)

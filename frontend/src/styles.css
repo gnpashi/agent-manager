@@ -1877,3 +1877,62 @@ input.secret {
     margin-inline-start: 8px;
   }
 }
+
+/* ---------- manager assistant ---------- */
+.assistant-config {
+  gap: 8px;
+}
+.card.assistant {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  height: min(65vh, 720px);
+  min-height: 380px;
+  overflow: hidden;
+}
+.assistant-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.assistant-empty {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: auto 0;
+}
+.assistant-empty > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.action-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--primary);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  display: grid;
+  gap: 8px;
+}
+.action-card.action-done {
+  border-color: var(--ok);
+}
+.action-card.action-declined,
+.action-card.action-failed {
+  border-color: var(--border);
+}
+.action-card.action-failed .small {
+  color: var(--danger);
+}
+.action-summary {
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .card.assistant {
+    height: calc(100dvh - 260px);
+  }
+}

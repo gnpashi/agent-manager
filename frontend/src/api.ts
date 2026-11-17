@@ -95,6 +95,17 @@ export type ChatAttachment = {
   path?: string;
   error?: string;
 };
+export type AssistantAction = {
+  id: string;
+  tool: string;
+  summary: string;
+  status: "pending" | "done" | "declined" | "failed";
+  result?: string;
+};
+export type AssistantView = {
+  config: { agent_id: string | null; agent_name: string | null; model: string; effective_model: string };
+  messages: { id: number; role: "user" | "assistant"; content: string; action: AssistantAction | null; created_at: string | null }[];
+};
 export type Invite = {
   id: string;
   label: string;
@@ -225,6 +236,11 @@ export const api = {
   saveChatIntro: (id: string, body: ChatIntro) => request<ChatIntro>("PUT", `/agents/${id}/chat/intro`, body),
   reminders: (id: string) => request<Reminder[]>("GET", `/agents/${id}/reminders`),
   cancelReminder: (id: string, jobId: string) => request<void>("DELETE", `/agents/${id}/reminders/${encodeURIComponent(jobId)}`),
+  assistant: () => request<AssistantView>("GET", "/assistant"),
+  assistantConfig: (agent_id: string, model = "") => request<AssistantView["config"]>("PUT", "/assistant/config", { agent_id, model }),
+  assistantSend: (text: string) => request<AssistantView>("POST", "/assistant/message", { text }),
+  assistantConfirm: (id: string, approve: boolean) => request<AssistantView>("POST", `/assistant/actions/${id}`, { approve }),
+  assistantReset: () => request<AssistantView>("POST", "/assistant/reset"),
   invites: () => request<{ portal_url: string; invites: Invite[] }>("GET", "/invites"),
   createInvite: (body: Record<string, unknown>) => request<Invite>("POST", "/invites", body),
   updateInvite: (id: string, body: Record<string, unknown>) => request<Invite>("PATCH", `/invites/${id}`, body),
